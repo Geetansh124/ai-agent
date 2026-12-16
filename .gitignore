@@ -1,0 +1,9 @@
+.venv/
+.tools/
+.adk/
+.env
+__pycache__/
+*.py[cod]
+.env.*
+!.env.example
+/RAG docs/**/*.pdf

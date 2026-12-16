@@ -1,0 +1,29 @@
+:root {
+  color: #203228;
+  background: #eff2eb;
+  font: 16px/1.5 system-ui, sans-serif;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 54rem; min-height: 100dvh; margin: auto; padding: clamp(1rem, 4vw, 2.5rem); display: flex; flex-direction: column; }
+header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding-bottom: 1rem; border-bottom: 1px solid #cbd4c8; }
+h1 { font: 600 clamp(1.35rem, 5vw, 2rem)/1.2 Georgia, serif; margin: 0; }
+button { font: inherit; font-weight: 600; color: #244635; background: #fff; border: 1px solid #a9b8ad; border-radius: .55rem; padding: .5rem .8rem; cursor: pointer; }
+button:disabled { cursor: default; opacity: .55; }
+button:focus-visible, textarea:focus-visible, #conversation:focus-visible { outline: 2px solid #2d674a; outline-offset: 3px; }
+#voice[aria-pressed="true"], #send { color: #fff; background: #28533d; border-color: #28533d; }
+#conversation { flex: 1; min-height: 15rem; max-height: 67dvh; overflow: auto; padding: 1rem .25rem; }
+.turn { max-width: 90%; margin: 0 0 .9rem; padding: .75rem 1rem; border-radius: .75rem; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn.user { margin-left: auto; background: #dce8de; }
+.turn strong { display: block; margin-bottom: .25rem; font-size: .8rem; }
+#status { margin: .25rem 0; min-height: 1.5em; color: #425a48; }
+form { border: 1px solid #a9b8ad; border-radius: .85rem; padding: .75rem; background: #fff; }
+form.dropping { outline: 3px dashed #2d674a; background: #e8f1e8; }
+textarea { width: 100%; border: 0; padding: .4rem; resize: vertical; font: inherit; color: inherit; }
+.actions, #attached { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; }
+#attached { margin: .3rem 0 .75rem; overflow-wrap: anywhere; }
+#attached[hidden] { display: none; }
+#send { margin-left: auto; }
+.hint { font-size: .85rem; color: #4b6253; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

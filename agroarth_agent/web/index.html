@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AgroArth Assistant</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>AgroArth Assistant</h1>
+      <button id="voice" type="button" aria-pressed="false">Start voice</button>
+    </header>
+    <div id="conversation" role="log" aria-label="Conversation" tabindex="0"></div>
+    <p id="status" role="status" aria-live="polite"></p>
+    <form id="composer" aria-label="Message and PDF upload">
+      <label class="sr-only" for="message">Your message</label>
+      <textarea id="message" rows="2" maxlength="8000" placeholder="Ask about a crop, product leaflet, or calculation"></textarea>
+      <div id="attached" hidden><span id="filename"></span><button id="remove" type="button">Remove PDF</button></div>
+      <div class="actions">
+        <button id="attach" type="button">Attach PDF</button>
+        <input id="file" type="file" accept=".pdf,application/pdf" hidden>
+        <span class="hint">or drop a PDF here · 8 MB max</span>
+        <button id="send" type="submit">Send</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>
