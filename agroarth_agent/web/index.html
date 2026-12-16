@@ -11,8 +11,13 @@
   <main>
     <header>
       <h1>AgroArth Assistant</h1>
-      <button id="voice" type="button" aria-pressed="false">Start voice</button>
+      <button id="voice" type="button" aria-pressed="false" disabled>Start voice</button>
     </header>
+    <div class="conversations">
+      <label for="sessions">Conversation</label>
+      <select id="sessions" disabled></select>
+      <button id="new-session" type="button" disabled>New conversation</button>
+    </div>
     <div id="conversation" role="log" aria-label="Conversation" tabindex="0"></div>
     <p id="status" role="status" aria-live="polite"></p>
     <form id="composer" aria-label="Message and PDF upload">
@@ -23,7 +28,7 @@
         <button id="attach" type="button">Attach PDF</button>
         <input id="file" type="file" accept=".pdf,application/pdf" hidden>
         <span class="hint">or drop a PDF here · 8 MB max</span>
-        <button id="send" type="submit">Send</button>
+        <button id="send" type="submit" disabled>Send</button>
       </div>
     </form>
   </main>

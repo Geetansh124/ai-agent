@@ -11,7 +11,9 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 h1 { font: 600 clamp(1.35rem, 5vw, 2rem)/1.2 Georgia, serif; margin: 0; }
 button { font: inherit; font-weight: 600; color: #244635; background: #fff; border: 1px solid #a9b8ad; border-radius: .55rem; padding: .5rem .8rem; cursor: pointer; }
 button:disabled { cursor: default; opacity: .55; }
-button:focus-visible, textarea:focus-visible, #conversation:focus-visible { outline: 2px solid #2d674a; outline-offset: 3px; }
+button:focus-visible, select:focus-visible, textarea:focus-visible, #conversation:focus-visible { outline: 2px solid #2d674a; outline-offset: 3px; }
+.conversations { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; padding-top: .8rem; }
+.conversations select { flex: 1; min-width: 10rem; font: inherit; color: inherit; background: #fff; border: 1px solid #a9b8ad; border-radius: .55rem; padding: .5rem; }
 #voice[aria-pressed="true"], #send { color: #fff; background: #28533d; border-color: #28533d; }
 #conversation { flex: 1; min-height: 15rem; max-height: 67dvh; overflow: auto; padding: 1rem .25rem; }
 .turn { max-width: 90%; margin: 0 0 .9rem; padding: .75rem 1rem; border-radius: .75rem; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }

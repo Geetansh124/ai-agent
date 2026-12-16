@@ -5,44 +5,110 @@ const composer = byId("composer");
 const fileInput = byId("file");
 const voiceButton = byId("voice");
 const message = byId("message");
+const sessions = byId("sessions");
+const newSession = byId("new-session");
+const sendButton = byId("send");
+const storageKey = "agroarth-conversation";
 let attachment = null;
-let sessionRequest;
+let activeSession = null;
 let voiceSession = null;
 let dragDepth = 0;
 
 async function request(path, payload) {
   const response = await fetch(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    ...(payload === undefined ? {} : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
     signal: AbortSignal.timeout(75000),
   });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "The request failed.");
+  if (!response.ok) {
+    const error = new Error(result.error || "The request failed.");
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
-function getSession() {
-  const storageKey = "agroarth-conversation";
-  let previous = null;
+function savedSession() {
   try {
-    previous = sessionStorage.getItem(storageKey);
+    return sessionStorage.getItem(storageKey);
   } catch {
-    // A restricted browser session can still start a fresh conversation.
+    return null;
   }
-  sessionRequest ??= request("/api/session", { session: previous }).then((result) => {
-    try {
-      sessionStorage.setItem(storageKey, result.session);
-    } catch {
-      // Keep the current conversation in this page even when storage is unavailable.
-    }
-    return result;
-  }).catch((error) => {
-    sessionRequest = null;
-    throw error;
-  });
-  return sessionRequest;
 }
+
+async function listConversations() {
+  const { conversations } = await request("/api/sessions");
+  const time = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  sessions.replaceChildren(...conversations.map(({ session, created }, index) => new Option(
+    `Conversation ${conversations.length - index} · ${time.format(created * 1000)}`, session,
+  )));
+  return conversations;
+}
+
+function setSessionControls(busy) {
+  newSession.disabled = busy;
+  sessions.disabled = busy || !sessions.options.length;
+}
+
+async function openConversation(session) {
+  if (voiceSession) stopVoice(voiceSession, "");
+  const { turns } = await request(`/api/sessions/${encodeURIComponent(session)}/history`);
+  activeSession = session;
+  sessions.value = session;
+  try {
+    sessionStorage.setItem(storageKey, session);
+  } catch {
+    // The cookie still keeps the conversation available in the list.
+  }
+  log.replaceChildren();
+  for (const turn of turns) addTurn(turn.role, turn.text);
+  message.value = "";
+  setAttachment(null);
+}
+
+async function changeConversation(load) {
+  setSessionControls(true);
+  sendButton.disabled = voiceButton.disabled = true;
+  status.textContent = "Loading conversation…";
+  try {
+    await openConversation(await load());
+    status.textContent = "";
+  } catch (error) {
+    sessions.value = activeSession || "";
+    status.textContent = error.message;
+  } finally {
+    setSessionControls(false);
+    sendButton.disabled = voiceButton.disabled = !activeSession;
+  }
+}
+
+async function createConversation() {
+  const { session } = await request("/api/session", {});
+  await listConversations();
+  return session;
+}
+
+sessions.addEventListener("change", () => void changeConversation(() => sessions.value));
+newSession.addEventListener("click", () => void changeConversation(createConversation));
+
+void changeConversation(async () => {
+  const previous = savedSession();
+  let conversations = await listConversations();
+  if (previous && !conversations.some(({ session }) => session === previous)) {
+    try {
+      await request("/api/session", { session: previous });
+      conversations = await listConversations();
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
+  }
+  return conversations.find(({ session }) => session === previous)?.session
+    || conversations[0]?.session || await createConversation();
+});
 
 function addTurn(role, value) {
   const turn = document.createElement("article");
@@ -117,11 +183,12 @@ composer.addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = message.value.trim();
   const pdf = attachment;
-  if ((!text && !pdf) || byId("send").disabled) return;
-  byId("send").disabled = true;
+  if ((!text && !pdf) || sendButton.disabled || !activeSession) return;
+  const session = activeSession;
+  sendButton.disabled = true;
+  setSessionControls(true);
   try {
     status.textContent = "Working…";
-    const { session } = await getSession();
     if (!pdf && voiceSession?.socket?.readyState === WebSocket.OPEN) {
       voiceSession.socket.send(JSON.stringify({ type: "text", text }));
       addTurn("You", text);
@@ -138,7 +205,8 @@ composer.addEventListener("submit", async (event) => {
   } catch (error) {
     status.textContent = error.name === "TimeoutError" ? "The request timed out. Try again." : error.message;
   } finally {
-    byId("send").disabled = false;
+    sendButton.disabled = false;
+    setSessionControls(false);
   }
 });
 
@@ -210,10 +278,12 @@ function handleVoice(voice, event) {
 }
 
 voiceButton.addEventListener("click", async () => {
+  if (!activeSession) return;
   if (voiceSession) {
     stopVoice(voiceSession);
     return;
   }
+  const session = activeSession;
   const voice = { playing: new Set(), nextAudio: 0, transcripts: {} };
   voiceSession = voice;
   voiceButton.textContent = "Stop voice";
@@ -231,7 +301,7 @@ voiceButton.addEventListener("click", async () => {
       return;
     }
     voice.stream = stream;
-    const [{ session }] = await Promise.all([getSession(), voice.audio.audioWorklet.addModule("/audio.js")]);
+    await voice.audio.audioWorklet.addModule("/audio.js");
     if (voiceSession !== voice) return;
     const url = new URL(`/api/voice/${encodeURIComponent(session)}`, location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";

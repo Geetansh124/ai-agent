@@ -100,22 +100,25 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         runtime = AgentRuntime()
         self.addAsyncCleanup(runtime.close)
         app = AgroArthApp(runtime)
-        session = await runtime.create_session()
-
-        async def request(headers):
+        async def request(headers, path="/api/chat", payload=None):
             output = []
 
             async def receive():
-                body = {"session": session, "attachment": {"name": "test.pdf", "data": "????"}}
-                return {"type": "http.request", "body": json.dumps(body).encode()}
+                return {"type": "http.request", "body": json.dumps(payload or {}).encode()}
 
             async def send(event):
                 output.append(event)
 
-            await app({"type": "http", "method": "POST", "path": "/api/chat", "headers": headers}, receive, send)
+            await app({"type": "http", "method": "POST", "path": path, "headers": headers}, receive, send)
             return output
 
-        self.assertEqual((await request([(b"host", b"127.0.0.1:8000")]))[0]["status"], 400)
+        local = [(b"host", b"127.0.0.1:8000")]
+        start = await request(local, "/api/session")
+        self.assertEqual(start[0]["status"], 201)
+        cookie = dict(start[0]["headers"])[b"set-cookie"].split(b";", 1)[0]
+        session = json.loads(start[1]["body"])["session"]
+        invalid_pdf = {"session": session, "attachment": {"name": "test.pdf", "data": "????"}}
+        self.assertEqual((await request([*local, (b"cookie", cookie)], payload=invalid_pdf))[0]["status"], 400)
         self.assertEqual((await request([(b"host", b"unrelated.local")]))[0]["status"], 403)
         self.assertIn("quota", provider_message("429 RESOURCE_EXHAUSTED"))
         self.assertIn("too long", provider_message(TimeoutError()))

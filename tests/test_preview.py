@@ -1,5 +1,6 @@
 ﻿import unittest
-from unittest.mock import AsyncMock
+import json
+from unittest.mock import AsyncMock, patch
 
 from agroarth_agent.runtime import AgentRuntime
 from agroarth_agent.server import AgroArthApp
@@ -12,13 +13,13 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
         host = b"preview.example.com"
         origin = b"https://" + host
         app = AgroArthApp(runtime, origin.decode())
-        app.voice = AsyncMock()
 
-        async def request(path, headers=(), method="GET", socket=False):
+        async def request(path, headers=(), method="GET", socket=False, payload=None):
             output = []
 
             async def receive():
-                return {"type": "websocket.connect" if socket else "http.request", "body": b"{}"}
+                return {"type": "websocket.connect" if socket else "http.request",
+                        "body": json.dumps(payload or {}).encode()}
 
             async def send(message):
                 output.append(message)
@@ -35,10 +36,42 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(b"www-authenticate", headers)
         self.assertNotIn(b"set-cookie", headers)
         self.assertIn(b"wss://" + host, headers[b"content-security-policy"])
-        self.assertEqual((await request("/api/session", [(b"origin", origin)], "POST"))[0]["status"], 201)
         self.assertEqual((await request("/api/session", [(b"origin", b"https://other.example")], "POST"))[0]["status"], 403)
         self.assertEqual((await request("/api/preview-status"))[0]["status"], 404)
-        for supplied, allowed in [((), False), ([(b"origin", b"https://other.example")], False),
-                                  ([(b"origin", origin)], True)]:
-            await request("/api/voice/session", supplied, socket=True)
-            self.assertEqual(app.voice.await_args.args[1], allowed)
+        with patch.object(app, "voice", new_callable=AsyncMock) as voice:
+            for supplied, allowed in [((), False), ([(b"origin", b"https://other.example")], False),
+                                      ([(b"origin", origin)], True)]:
+                await request("/api/voice/session", supplied, socket=True)
+                self.assertEqual(voice.await_args.args[1], allowed)
+
+        async def start_browser():
+            response = await request("/api/session", method="POST")
+            self.assertEqual(response[0]["status"], 201)
+            cookie = dict(response[0]["headers"])[b"set-cookie"].split(b"; ")
+            for attribute in (b"HttpOnly", b"SameSite=Strict", b"Secure"):
+                self.assertIn(attribute, cookie[1:])
+            return json.loads(response[1]["body"])["session"], [(b"cookie", cookie[0]), (b"origin", origin)]
+
+        first_key, own_headers = await start_browser()
+        other_key, other_headers = await start_browser()
+        second = await request("/api/session", own_headers, "POST")
+        second_key = json.loads(second[1]["body"])["session"]
+        for browser_headers, expected in ((own_headers, {first_key, second_key}), (other_headers, {other_key})):
+            listing = await request("/api/sessions", browser_headers)
+            self.assertEqual({row["session"] for row in json.loads(listing[1]["body"])["conversations"]}, expected)
+        self.assertEqual((await request("/api/session", own_headers, "POST",
+                                        payload={"session": first_key}))[0]["status"], 200)
+        self.assertEqual((await request(f"/api/sessions/{first_key}/history", own_headers))[0]["status"], 200)
+        for foreign_headers in (other_headers, [(b"origin", origin)]):
+            self.assertEqual((await request("/api/session", foreign_headers, "POST",
+                                            payload={"session": first_key}))[0]["status"], 404)
+            self.assertEqual((await request(f"/api/sessions/{first_key}/history", foreign_headers))[0]["status"], 404)
+            self.assertEqual((await request("/api/chat", foreign_headers, "POST",
+                                            payload={"session": first_key, "text": "Hello"}))[0]["status"], 404)
+            self.assertEqual((await request(f"/api/voice/{first_key}", foreign_headers, socket=True))[0]["code"], 1008)
+
+        legacy_key = await runtime.create_session()
+        self.assertEqual((await request("/api/session", own_headers, "POST",
+                                        payload={"session": legacy_key}))[0]["status"], 200)
+        self.assertEqual((await request("/api/session", other_headers, "POST",
+                                        payload={"session": legacy_key}))[0]["status"], 404)

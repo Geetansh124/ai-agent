@@ -6,8 +6,11 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from contextlib import aclosing
+from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
+from secrets import token_urlsafe
 from urllib.parse import urlsplit
 
 from google.adk.live import LiveRequestQueue
@@ -22,21 +25,36 @@ from .uploads import MAX_JSON_BYTES, validate_upload
 _WEB = Path(__file__).with_name("web")
 _ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
            "/audio.js": ("audio.js", "text/javascript"), "/style.css": ("style.css", "text/css")}
+_BROWSER_COOKIE = "agroarth_browser"
 
 
-async def _respond(send, status: int, body: bytes, mime: str = "application/json") -> None:
+def _browser_token(headers) -> str:
+    try:
+        cookies = SimpleCookie(headers.get(b"cookie", b"").decode("latin-1"))
+    except CookieError:
+        return ""
+    cookie = cookies.get(_BROWSER_COOKIE)
+    return cookie.value if cookie and re.fullmatch(r"[A-Za-z0-9_-]{32}", cookie.value) else ""
+
+
+def _browser_id(token: str) -> str:
+    return hashlib.sha256(token.encode("ascii")).hexdigest() if token else ""
+
+
+async def _respond(send, status: int, body: bytes, mime: str = "application/json", *, cookie=b"") -> None:
     await send({"type": "http.response.start", "status": status, "headers": [
         (b"content-type", f"{mime}; charset=utf-8".encode()), (b"cache-control", b"no-store"),
         (b"x-content-type-options", b"nosniff"),
         (b"permissions-policy", b"geolocation=(), microphone=(self)"),
         (b"content-security-policy", b"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
          b"connect-src 'self' ws://127.0.0.1:* ws://localhost:*"),
+        *([(b"set-cookie", cookie)] if cookie else []),
     ]})
     await send({"type": "http.response.body", "body": body})
 
 
-async def _reply(send, status: int, value: dict) -> None:
-    await _respond(send, status, json.dumps(value, ensure_ascii=False).encode())
+async def _reply(send, status: int, value: dict, *, cookie=b"") -> None:
+    await _respond(send, status, json.dumps(value, ensure_ascii=False).encode(), cookie=cookie)
 
 
 async def _body(receive) -> dict:
@@ -108,13 +126,14 @@ class AgroArthApp:
             local_host = host.partition(b":")[0] in {b"127.0.0.1", b"localhost"}
             same_origin = local_host and (origin is None or origin == scheme.encode() + b"://" + host)
 
+        token = _browser_token(headers)
         if is_socket:
             await receive()
-            await self.voice(scope["path"], same_origin, receive, send)
+            await self.voice(scope["path"], same_origin, receive, send, _browser_id(token))
         elif not same_origin:
             await _reply(send, 403, {"error": "Use the app from its own browser origin."})
         else:
-            await self.http(scope, receive, send)
+            await self.http(scope, receive, send, token)
 
     async def bootstrap_corpus(self, headers, receive, send) -> None:
         database_url = os.getenv("DATABASE_URL")
@@ -151,8 +170,9 @@ class AgroArthApp:
         await _reply(send, 201 if created else 409, {"created": created, "sha256": digest} if created
                      else {"error": "A private corpus is already present."})
 
-    async def http(self, scope, receive, send) -> None:
+    async def http(self, scope, receive, send, token) -> None:
         path, method = scope["path"], scope["method"]
+        browser = _browser_id(token)
         if method == "GET" and path in _ASSETS:
             name, mime = _ASSETS[path]
             await _respond(send, 200, (_WEB / name).read_bytes(), mime)
@@ -160,18 +180,36 @@ class AgroArthApp:
             try:
                 payload = await _body(receive)
                 previous = payload.get("session")
-                if await self.runtime.get_conversation(previous):
-                    await _reply(send, 200, {"session": previous})
+                cookie = b""
+                if not browser:
+                    token = token_urlsafe(24)
+                    browser = _browser_id(token)
+                    secure = "; Secure" if self.public_host or scope.get("scheme") == "https" else ""
+                    cookie = (f"{_BROWSER_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; "
+                              f"Max-Age=31536000{secure}").encode("ascii")
+                if previous is None:
+                    session = await self.runtime.create_session(browser)
+                    await _reply(send, 201, {"session": session}, cookie=cookie)
+                elif await self.runtime.resume_conversation(browser, previous):
+                    await _reply(send, 200, {"session": previous}, cookie=cookie)
                 else:
-                    await _reply(send, 201, {"session": await self.runtime.create_session()})
+                    await _reply(send, 404, {"error": "This conversation is unavailable."})
             except (ValueError, UnicodeError) as error:
                 await _reply(send, 400, {"error": str(error)})
+        elif method == "GET" and path == "/api/sessions":
+            await _reply(send, 200, {"conversations": await self.runtime.list_conversations(browser)})
+        elif method == "GET" and (history := re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{32})/history", path)):
+            key = history[1]
+            if await self.runtime.owned_conversation(browser, key):
+                await _reply(send, 200, {"turns": await self.runtime.conversation_history(key)})
+            else:
+                await _reply(send, 404, {"error": "This conversation is unavailable."})
         elif method == "POST" and path == "/api/chat":
             try:
                 payload = await _body(receive)
                 key, text = payload.get("session"), payload.get("text", "")
-                if await self.runtime.get_conversation(key) is None:
-                    await _reply(send, 404, {"error": "The chat session expired. Refresh and try again."})
+                if await self.runtime.owned_conversation(browser, key) is None:
+                    await _reply(send, 404, {"error": "This conversation is unavailable."})
                     return
                 if not isinstance(text, str) or len(text) > 8000:
                     raise ValueError("Enter a message of at most 8,000 characters.")
@@ -190,9 +228,10 @@ class AgroArthApp:
         else:
             await _reply(send, 404, {"error": "Page not found."})
 
-    async def voice(self, path, same_origin, receive, send) -> None:
+    async def voice(self, path, same_origin, receive, send, browser) -> None:
         key = path.removeprefix("/api/voice/")
-        session = await self.runtime.get_conversation(key) if path.startswith("/api/voice/") and same_origin else None
+        session = (await self.runtime.owned_conversation(browser, key)
+                   if path.startswith("/api/voice/") and same_origin else None)
         if session is None or session.voice_lock.locked():
             await send({"type": "websocket.close", "code": 1008})
             return

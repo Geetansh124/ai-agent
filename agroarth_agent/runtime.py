@@ -9,6 +9,7 @@ from secrets import token_urlsafe
 from google.adk.agents import Agent
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.agents.run_config import RunConfig, StreamingMode
+from google.adk.errors.already_exists_error import AlreadyExistsError
 from google.adk.live import LiveRequestQueue
 from google.adk.runners import InMemoryRunner, Runner
 from google.adk.tools import ToolContext
@@ -46,6 +47,9 @@ def provider_message(error: Exception | str) -> str:
 
 
 class AgentRuntime:
+    _DIRECTORY = "agroarth_conversations"
+    _CLAIMS = "agroarth_conversation_claims"
+
     def __init__(self, chat_agent=root_agent, voice_model=None, *, session_service=None):
         self.sessions: dict[str, Conversation] = {}
         self.session_service = session_service
@@ -141,12 +145,81 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
             conversation.weather.location = Location(**location)
         return self.sessions.setdefault(key, conversation)
 
-    async def create_session(self) -> str:
+    async def owned_conversation(self, browser: str, key: object) -> Conversation | None:
+        if not browser or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", key):
+            return None
+        record = await self.chat.session_service.get_session(
+            app_name=self._DIRECTORY, user_id=browser, session_id=key)
+        return await self.get_conversation(key) if record else None
+
+    async def _claim(self, browser: str, key: str) -> bool:
+        service = self.chat.session_service
+        try:
+            await service.create_session(app_name=self._CLAIMS, user_id=key, session_id=key,
+                                         state={"browser": browser})
+        except AlreadyExistsError:
+            claim = await service.get_session(app_name=self._CLAIMS, user_id=key, session_id=key)
+            if claim is None or claim.state.get("browser") != browser:
+                return False
+        return True
+
+    async def _register(self, browser: str, key: str) -> None:
+        try:
+            await self.chat.session_service.create_session(
+                app_name=self._DIRECTORY, user_id=browser, session_id=key)
+        except AlreadyExistsError:
+            pass
+
+    async def resume_conversation(self, browser: str, key: object) -> bool:
+        if await self.owned_conversation(browser, key):
+            return True
+        # The previous release used the conversation ID as its resume credential.
+        # A legacy conversation can be associated with a browser only once.
+        if not isinstance(key, str) or await self.get_conversation(key) is None:
+            return False
+        if not await self._claim(browser, key):
+            return False
+        await self._register(browser, key)
+        return True
+
+    async def list_conversations(self, browser: str) -> list[dict]:
+        if not browser:
+            return []
+        records = await self.chat.session_service.list_sessions(app_name=self._DIRECTORY, user_id=browser)
+        return [{"session": record.id, "created": record.last_update_time}
+                for record in sorted(records.sessions, key=lambda record: record.last_update_time, reverse=True)]
+
+    async def conversation_history(self, key: str) -> list[dict]:
+        chat, voice = await asyncio.gather(*(
+            runner.session_service.get_session(app_name=runner.app_name, user_id=key, session_id=key)
+            for runner in (self.chat, self.voice)
+        ))
+        turns = []
+        for event in sorted((event for session in (chat, voice) if session for event in session.events),
+                            key=lambda event: event.timestamp):
+            if event.partial:
+                continue
+            transcripts = [("You", event.input_transcription), ("AgroArth", event.output_transcription)]
+            if any(transcript for _, transcript in transcripts):
+                turns.extend({"role": role, "text": transcript.text.strip()} for role, transcript in transcripts
+                             if transcript and transcript.text and transcript.text.strip())
+            elif event.content:
+                value = "\n".join(part.text for part in event.content.parts or []
+                                  if part.text and not part.thought).strip()
+                if value:
+                    turns.append({"role": "You" if event.author == "user" else "AgroArth", "text": value})
+        return turns
+
+    async def create_session(self, browser: str = "") -> str:
         key = token_urlsafe(24)
+        if browser and not await self._claim(browser, key):
+            raise RuntimeError("Could not assign a unique conversation ID.")
         chat = await self.chat.session_service.create_session(app_name=self.chat.app_name, user_id=key, session_id=key)
         voice = await self.voice.session_service.create_session(
             app_name=self.voice.app_name, user_id=key, session_id=key, state={"conversation_key": key})
         self.sessions[key] = Conversation(chat.id, voice.id)
+        if browser:
+            await self._register(browser, key)
         return key
 
     async def answer(self, key: str, question: str, attachment: Upload | None = None) -> str:

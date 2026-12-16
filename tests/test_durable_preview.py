@@ -4,6 +4,7 @@ import unittest
 
 from google.adk.events import Event, EventActions
 from google.adk.sessions import DatabaseSessionService
+from google.genai import types
 
 from agroarth_agent.runtime import AgentRuntime
 
@@ -15,7 +16,8 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
             url = "sqlite+aiosqlite:///" + database
             first = AgentRuntime(session_service=DatabaseSessionService(db_url=url))
             try:
-                token = await first.create_session()
+                token = await first.create_session("browser-one")
+                other = await first.create_session("browser-one")
                 voice = await first.session_service.get_session(
                     app_name=first.voice.app_name, user_id=token, session_id=token
                 )
@@ -23,7 +25,14 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                     author="agroarth_voice", invocation_id="voice-demo",
                     actions=EventActions(state_delta={"weather_location": {
                         "latitude": 18.52, "longitude": 73.86, "name": "Pune, Maharashtra"
-                    }}),
+                    }}), input_transcription=types.Transcription(text="Use Pune", finished=True),
+                ))
+                chat = await first.session_service.get_session(
+                    app_name=first.chat.app_name, user_id=token, session_id=token
+                )
+                await first.session_service.append_event(chat, Event(
+                    author="user", invocation_id="chat-demo",
+                    content=types.Content(role="user", parts=[types.Part(text="How many hectares?")]),
                 ))
             finally:
                 await first.close()
@@ -34,6 +43,15 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 recovered = await second.get_conversation(token)
                 self.assertIsNotNone(recovered)
                 self.assertEqual(recovered.weather.location.name, "Pune, Maharashtra")
+                self.assertIsNone((await second.owned_conversation("browser-one", other)).weather.location)
+                self.assertIsNone(await second.owned_conversation("browser-two", token))
+                self.assertEqual({record["session"] for record in await second.list_conversations("browser-one")},
+                                 {other, token})
+                self.assertEqual(await second.conversation_history(token), [
+                    {"role": "You", "text": "Use Pune"},
+                    {"role": "You", "text": "How many hectares?"},
+                ])
+                self.assertEqual(await second.conversation_history(other), [])
                 voice = await second.session_service.get_session(
                     app_name=second.voice.app_name, user_id=token, session_id=token
                 )
