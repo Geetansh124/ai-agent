@@ -1,9 +1,11 @@
 """Weather lookups shared by text chat, voice, and the local forecast form."""
 import asyncio
 import json
+import logging
 import math
 import os
 from dataclasses import dataclass
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -15,6 +17,7 @@ class Location:
     name: str
 
 
+LOG = logging.getLogger(__name__)
 SOURCE = "Open-Meteo"
 CURRENT = ("temperature_2m", "relative_humidity_2m", "precipitation", "wind_speed_10m")
 DAILY = ("temperature_2m_min", "temperature_2m_max", "precipitation_probability_max", "precipitation_sum")
@@ -39,7 +42,14 @@ def _provider(host: str, path: str, params: dict) -> dict:
     if token := os.getenv("AGROARTH_OPEN_METEO_API_KEY"):
         host = "customer-" + host
         params = {**params, "apikey": token}
-    return _get_json("https://" + host + ".open-meteo.com/v1/" + path, params)
+    try:
+        return _get_json("https://" + host + ".open-meteo.com/v1/" + path, params)
+    except HTTPError as error:
+        LOG.warning("Open-Meteo %s returned HTTP %s", path, error.code)
+        raise
+    except URLError as error:
+        LOG.warning("Open-Meteo %s connection failed (%s)", path, type(error.reason).__name__)
+        raise
 
 
 def _resolve_place(place: str) -> Location:

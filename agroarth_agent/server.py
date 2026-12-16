@@ -20,6 +20,7 @@ from .agent import root_agent
 from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
+from .weather import VoiceWeather
 
 
 _WEB = Path(__file__).with_name("web")
@@ -189,6 +190,12 @@ class AgroArthApp:
         if method == "GET" and path in _ASSETS:
             name, mime = _ASSETS[path]
             await _respond(send, 200, (_WEB / name).read_bytes(), mime)
+        elif method == "GET" and path == "/api/preview-status" and self.public_host:
+            from .rag import index_path, load_index
+            snapshot = await asyncio.to_thread(load_index, index_path())
+            weather = await VoiceWeather().get_forecast("Pune, Maharashtra")
+            await _reply(send, 200, {"documents": len(snapshot or {}), "database": bool(os.getenv("DATABASE_URL")),
+                                     "weather": "forecast" in weather})
         elif method == "POST" and path == "/api/session":
             try:
                 payload = await _body(receive)
