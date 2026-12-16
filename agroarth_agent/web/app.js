@@ -23,7 +23,21 @@ async function request(path, payload) {
 }
 
 function getSession() {
-  sessionRequest ??= request("/api/session", {}).catch((error) => {
+  const storageKey = "agroarth-conversation";
+  let previous = null;
+  try {
+    previous = sessionStorage.getItem(storageKey);
+  } catch {
+    // A restricted browser session can still start a fresh conversation.
+  }
+  sessionRequest ??= request("/api/session", { session: previous }).then((result) => {
+    try {
+      sessionStorage.setItem(storageKey, result.session);
+    } catch {
+      // Keep the current conversation in this page even when storage is unavailable.
+    }
+    return result;
+  }).catch((error) => {
     sessionRequest = null;
     throw error;
   });

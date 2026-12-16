@@ -110,6 +110,11 @@ the repository as a Render Blueprint and store the Gemini API key as the
 Open the HTTPS preview and enter username `preview` with that password.
 Browser microphone use requires the HTTPS URL.
 
-The preview uses in-memory conversations. The source PDFs and local index
+The preview uses in-memory conversations until `DATABASE_URL` is set.
+Add a Neon PostgreSQL connection string as a secret in Render and redeploy.
+A reopened page can resume the existing conversation from its browser tab
+after a server restart. Chat events and the voice weather city use ADK
+database state. The preview has a shared access password and browser-tab
+conversation tokens. It does not provide cross-device account history. The source PDFs and local index
 need a private corpus import before catalog retrieval is available on Render.
 Users can attach a PDF in chat for the current turn.

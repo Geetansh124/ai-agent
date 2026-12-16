@@ -16,7 +16,7 @@ from google.adk.live import LiveRequestQueue
 from google.genai import types
 
 from .agent import root_agent
-from .runtime import AgentRuntime, ProviderFailure, provider_message
+from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
 
 
@@ -149,12 +149,20 @@ class AgroArthApp:
             name, mime = _ASSETS[path]
             await _respond(send, 200, (_WEB / name).read_bytes(), mime)
         elif method == "POST" and path == "/api/session":
-            await _reply(send, 201, {"session": await self.runtime.create_session()})
+            try:
+                payload = await _body(receive)
+                previous = payload.get("session")
+                if await self.runtime.get_conversation(previous):
+                    await _reply(send, 200, {"session": previous})
+                else:
+                    await _reply(send, 201, {"session": await self.runtime.create_session()})
+            except (ValueError, UnicodeError) as error:
+                await _reply(send, 400, {"error": str(error)})
         elif method == "POST" and path == "/api/chat":
             try:
                 payload = await _body(receive)
                 key, text = payload.get("session"), payload.get("text", "")
-                if not isinstance(key, str) or key not in self.runtime.sessions:
+                if await self.runtime.get_conversation(key) is None:
                     await _reply(send, 404, {"error": "The chat session expired. Refresh and try again."})
                     return
                 if not isinstance(text, str) or len(text) > 8000:
@@ -176,7 +184,7 @@ class AgroArthApp:
 
     async def voice(self, path, same_origin, receive, send) -> None:
         key = path.removeprefix("/api/voice/")
-        session = self.runtime.sessions.get(key) if path.startswith("/api/voice/") and same_origin else None
+        session = await self.runtime.get_conversation(key) if path.startswith("/api/voice/") and same_origin else None
         if session is None or session.voice_lock.locked():
             await send({"type": "websocket.close", "code": 1008})
             return
@@ -266,7 +274,10 @@ def main() -> None:
     public_url = os.getenv("RENDER_EXTERNAL_URL", "")
     if os.getenv("RENDER") == "true" and not public_url:
         raise SystemExit("Render must provide RENDER_EXTERNAL_URL.")
-    app = AgroArthApp(AgentRuntime(chat_agent=chat), public_url, os.getenv("AGROARTH_PREVIEW_PASSWORD", ""))
+    database_url = os.getenv("DATABASE_URL")
+    session_service = postgres_sessions(database_url) if database_url else None
+    runtime = AgentRuntime(chat_agent=chat, session_service=session_service)
+    app = AgroArthApp(runtime, public_url, os.getenv("AGROARTH_PREVIEW_PASSWORD", ""))
     run(app, host="0.0.0.0" if public_url else "127.0.0.1", port=config.port,
         ws_max_size=16384, access_log=False)
 

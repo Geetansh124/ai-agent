@@ -1,22 +1,23 @@
 import asyncio
 import json
 import os
+import re
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from secrets import token_urlsafe
 
 from google.adk.agents import Agent
 from google.adk.agents.readonly_context import ReadonlyContext
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.live import LiveRequestQueue
-from google.adk.runners import InMemoryRunner
+from google.adk.runners import InMemoryRunner, Runner
 from google.adk.tools import ToolContext
 from google.genai import types
 
 from .agent import root_agent
 from .calculations import calculate_farm_totals, convert_weight
 from .uploads import Upload, current_upload
-from .weather import VoiceWeather
+from .weather import Location, VoiceWeather
 
 
 @dataclass
@@ -45,9 +46,10 @@ def provider_message(error: Exception | str) -> str:
 
 
 class AgentRuntime:
-    def __init__(self, chat_agent=root_agent, voice_model=None):
+    def __init__(self, chat_agent=root_agent, voice_model=None, *, session_service=None):
         self.sessions: dict[str, Conversation] = {}
-        self.chat = InMemoryRunner(agent=chat_agent, app_name="agroarth_chat")
+        self.session_service = session_service
+        self.chat = self._runner(chat_agent, "agroarth_chat")
 
         async def ask_documents(question: str, tool_context: ToolContext) -> dict:
             """Get a grounded text answer from AgroArth's PDF reader for a spoken question."""
@@ -67,7 +69,10 @@ class AgentRuntime:
             session = self.sessions.get(tool_context.state.get("conversation_key", ""))
             if session is None:
                 return {"error": "This voice session expired. Start voice again."}
-            return await session.weather.get_forecast(place)
+            result = await session.weather.get_forecast(place)
+            if place and session.weather.location:
+                tool_context.state["weather_location"] = asdict(session.weather.location)
+            return result
 
         async def manage_weather_location(tool_context: ToolContext, action: str, place: str = "") -> dict:
             """Set, check, or clear the weather city for this voice session.
@@ -79,7 +84,11 @@ class AgentRuntime:
             session = self.sessions.get(tool_context.state.get("conversation_key", ""))
             if session is None:
                 return {"error": "This voice session expired. Start voice again."}
-            return await session.weather.manage_location(action, place)
+            result = await session.weather.manage_location(action, place)
+            if "error" not in result and action in {"set", "clear"}:
+                location = session.weather.location
+                tool_context.state["weather_location"] = asdict(location) if location else None
+            return result
 
         def voice_instruction(context: ReadonlyContext) -> str:
             instruction = """You are AgroArth's voice assistant. Speak in the user's language.
@@ -112,18 +121,38 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
             tools=[ask_documents, get_weather, manage_weather_location,
                    calculate_farm_totals, convert_weight],
         )
-        self.voice = InMemoryRunner(agent=voice_agent, app_name="agroarth_voice")
+        self.voice = self._runner(voice_agent, "agroarth_voice")
+
+    def _runner(self, agent, name):
+        if self.session_service is None:
+            return InMemoryRunner(agent=agent, app_name=name)
+        return Runner(agent=agent, app_name=name, session_service=self.session_service)
+
+    async def get_conversation(self, key: object) -> Conversation | None:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", key):
+            return None
+        if key in self.sessions or self.session_service is None:
+            return self.sessions.get(key)
+        voice = await self.session_service.get_session(app_name=self.voice.app_name, user_id=key, session_id=key)
+        if voice is None:
+            return None
+        conversation = Conversation(key, key)
+        if location := voice.state.get("weather_location"):
+            conversation.weather.location = Location(**location)
+        return self.sessions.setdefault(key, conversation)
 
     async def create_session(self) -> str:
         key = token_urlsafe(24)
-        chat = await self.chat.session_service.create_session(app_name=self.chat.app_name, user_id=key)
+        chat = await self.chat.session_service.create_session(app_name=self.chat.app_name, user_id=key, session_id=key)
         voice = await self.voice.session_service.create_session(
-            app_name=self.voice.app_name, user_id=key, state={"conversation_key": key})
+            app_name=self.voice.app_name, user_id=key, session_id=key, state={"conversation_key": key})
         self.sessions[key] = Conversation(chat.id, voice.id)
         return key
 
     async def answer(self, key: str, question: str, attachment: Upload | None = None) -> str:
-        session = self.sessions[key]
+        session = await self.get_conversation(key)
+        if session is None:
+            raise KeyError(key)
         async with session.chat_lock:
             token = current_upload.set(attachment)
             try:
@@ -162,3 +191,20 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
     async def close(self) -> None:
         await self.chat.close()
         await self.voice.close()
+        if self.session_service is not None:
+            await self.session_service.close()
+
+
+def postgres_sessions(database_url: str):
+    """Configure the ADK database backend with a provider's TLS connection string."""
+    from google.adk.sessions import DatabaseSessionService
+    from sqlalchemy.engine import make_url
+
+    url = make_url(database_url)
+    if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}:
+        raise ValueError("DATABASE_URL must be a PostgreSQL connection URL.")
+    url = url.set(drivername="postgresql+psycopg")
+    if url.query.get("sslmode") not in {"require", "verify-ca", "verify-full"}:
+        url = url.update_query_dict({"sslmode": "require"})
+    return DatabaseSessionService(db_url=url.render_as_string(hide_password=False),
+                                  pool_pre_ping=True, pool_size=2, max_overflow=2)
