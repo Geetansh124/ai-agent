@@ -104,18 +104,15 @@ configure `AGROARTH_OPEN_METEO_API_KEY` with the appropriate plan.
 
 ## Render Free preview
 
-The root `render.yaml` defines a free, password-protected web service. Connect
-the repository as a Render Blueprint and store the Gemini API key as the
-`GOOGLE_API_KEY` secret. Render generates `AGROARTH_PREVIEW_PASSWORD`.
-Open the HTTPS preview and enter username `preview` with that password.
-Browser microphone use requires the HTTPS URL.
+The root `render.yaml` defines a free public web service. Connect the repository
+as a Render Blueprint and store the Gemini API key as the `GOOGLE_API_KEY` secret.
+Open the HTTPS preview directly. Browser microphone use requires HTTPS.
 
 The preview uses in-memory conversations until `DATABASE_URL` is set.
 Add a Neon PostgreSQL connection string as a secret in Render and redeploy.
 A reopened page can resume the existing conversation from its browser tab
 after a server restart. Chat events and the voice weather city use ADK
-database state. The preview has a shared access password and browser-tab
-conversation tokens. It does not provide cross-device account history. To enable catalog retrieval, prepare an index from PDFs approved for this
+database state. The preview uses browser-tab conversation tokens. It does not provide cross-device account history. To enable catalog retrieval, prepare an index from PDFs approved for this
 preview and import it from a trusted machine with the same `DATABASE_URL`.
 The import stores the matching source PDFs, passages, and optional vector
 database in private PostgreSQL.

@@ -1,6 +1,4 @@
-import base64
-import secrets
-import unittest
+﻿import unittest
 from unittest.mock import AsyncMock
 
 from agroarth_agent.runtime import AgentRuntime
@@ -8,13 +6,12 @@ from agroarth_agent.server import AgroArthApp
 
 
 class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
-    async def test_http_password_and_websocket_cookie(self):
+    async def test_public_frontend_and_same_origin_sessions(self):
         runtime = AgentRuntime()
         self.addAsyncCleanup(runtime.close)
         host = b"preview.example.com"
         origin = b"https://" + host
-        password = secrets.token_urlsafe(28)
-        app = AgroArthApp(runtime, origin.decode(), password)
+        app = AgroArthApp(runtime, origin.decode())
         app.voice = AsyncMock()
 
         async def request(path, headers=(), method="GET", socket=False):
@@ -32,20 +29,16 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
             return output
 
         self.assertEqual((await request("/healthz"))[0]["status"], 200)
-        self.assertEqual((await request("/api/session", method="POST"))[0]["status"], 401)
-        credentials = b"Basic " + base64.b64encode(("preview:" + password).encode())
-        response = await request("/", [(b"authorization", credentials)])
+        response = await request("/")
         self.assertEqual(response[0]["status"], 200)
-        issued = dict(response[0]["headers"])
-        self.assertIn(b"; Secure; HttpOnly; SameSite=Strict", issued[b"set-cookie"])
-        self.assertIn(b"wss://" + host, issued[b"content-security-policy"])
-        cookie = issued[b"set-cookie"].split(b";", 1)[0]
-        response = await request("/api/session", [(b"cookie", cookie), (b"origin", origin)], "POST")
-        self.assertEqual(response[0]["status"], 201)
-        for headers, allowed in [
-            ([(b"origin", origin)], False),
-            ([(b"cookie", cookie), (b"origin", b"https://other.example")], False),
-            ([(b"cookie", cookie), (b"origin", origin)], True),
-        ]:
-            await request("/api/voice/session", headers, socket=True)
+        headers = dict(response[0]["headers"])
+        self.assertNotIn(b"www-authenticate", headers)
+        self.assertNotIn(b"set-cookie", headers)
+        self.assertIn(b"wss://" + host, headers[b"content-security-policy"])
+        self.assertEqual((await request("/api/session", [(b"origin", origin)], "POST"))[0]["status"], 201)
+        self.assertEqual((await request("/api/session", [(b"origin", b"https://other.example")], "POST"))[0]["status"], 403)
+        self.assertEqual((await request("/api/preview-status"))[0]["status"], 404)
+        for supplied, allowed in [((), False), ([(b"origin", b"https://other.example")], False),
+                                  ([(b"origin", origin)], True)]:
+            await request("/api/voice/session", supplied, socket=True)
             self.assertEqual(app.voice.await_args.args[1], allowed)

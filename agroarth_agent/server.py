@@ -2,14 +2,11 @@
 
 import argparse
 import asyncio
-import base64
 import hashlib
 import hmac
 import json
 import os
-import time
 from contextlib import aclosing
-from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,7 +17,6 @@ from .agent import root_agent
 from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
-from .weather import VoiceWeather
 
 
 _WEB = Path(__file__).with_name("web")
@@ -60,40 +56,23 @@ async def _body(receive) -> dict:
 
 
 class AgroArthApp:
-    def __init__(self, runtime: AgentRuntime, public_url: str = "", preview_password: str = ""):
+    def __init__(self, runtime: AgentRuntime, public_url: str = ""):
         self.runtime = runtime
-        self.preview_password = preview_password.encode()
         self.public_host = b""
         if public_url:
             url = urlsplit(public_url)
             if (url.scheme != "https" or not url.hostname or url.username or url.password
                     or url.path not in ("", "/") or url.query or url.fragment):
                 raise ValueError("The hosted origin must be a single HTTPS origin.")
-            if len(self.preview_password) < 24:
-                raise ValueError("Set a preview password of at least 24 characters for hosted previews.")
             self.public_host = url.netloc.lower().encode("ascii")
 
-    def preview_cookie(self, headers: dict) -> bool:
-        try:
-            cookies = SimpleCookie(headers.get(b"cookie", b"").decode("latin-1"))
-            expires, signature = cookies["agroarth_preview"].value.split(".", 1)
-            expected = hmac.digest(self.preview_password, expires.encode("ascii"), "sha256").hex()
-            return int(expires) > time.time() and hmac.compare_digest(signature.encode("ascii"), expected.encode("ascii"))
-        except (CookieError, KeyError, ValueError):
-            return False
-
-    def preview_response(self, send, issue_cookie: bool):
+    def public_response(self, send):
         async def wrapped(message):
             if message["type"] == "http.response.start":
                 headers = [(key, value) for key, value in message["headers"] if key != b"content-security-policy"]
                 headers.append((b"content-security-policy",
                                 b"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
                                 b"connect-src 'self' wss://" + self.public_host))
-                if issue_cookie:
-                    expires = str(int(time.time()) + 3600).encode()
-                    signature = hmac.digest(self.preview_password, expires, "sha256").hex().encode()
-                    headers.append((b"set-cookie", b"agroarth_preview=" + expires + b"." + signature
-                                    + b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"))
                 message = {**message, "headers": headers}
             await send(message)
         return wrapped
@@ -123,21 +102,8 @@ class AgroArthApp:
         if self.public_host:
             expected_origin = b"https://" + self.public_host
             same_origin = host == self.public_host and (origin == expected_origin or (origin is None and not is_socket))
-            if same_origin:
-                authorized = self.preview_cookie(headers)
-                if not is_socket and not authorized:
-                    credentials = b"Basic " + base64.b64encode(b"preview:" + self.preview_password)
-                    if not hmac.compare_digest(headers.get(b"authorization", b""), credentials):
-                        await send({"type": "http.response.start", "status": 401, "headers": [
-                            (b"www-authenticate", b'Basic realm="AgroArth preview"'),
-                            (b"cache-control", b"no-store"), (b"content-type", b"text/plain; charset=utf-8"),
-                        ]})
-                        await send({"type": "http.response.body", "body": b"Enter the AgroArth preview credentials."})
-                        return
-                if is_socket:
-                    same_origin = authorized
-                else:
-                    send = self.preview_response(send, issue_cookie=not authorized)
+            if same_origin and not is_socket:
+                send = self.public_response(send)
         else:
             local_host = host.partition(b":")[0] in {b"127.0.0.1", b"localhost"}
             same_origin = local_host and (origin is None or origin == scheme.encode() + b"://" + host)
@@ -190,12 +156,6 @@ class AgroArthApp:
         if method == "GET" and path in _ASSETS:
             name, mime = _ASSETS[path]
             await _respond(send, 200, (_WEB / name).read_bytes(), mime)
-        elif method == "GET" and path == "/api/preview-status" and self.public_host:
-            from .rag import index_path, load_index
-            snapshot = await asyncio.to_thread(load_index, index_path())
-            weather = await VoiceWeather().get_forecast("Pune, Maharashtra")
-            await _reply(send, 200, {"documents": len(snapshot or {}), "database": bool(os.getenv("DATABASE_URL")),
-                                     "weather": "forecast" in weather})
         elif method == "POST" and path == "/api/session":
             try:
                 payload = await _body(receive)
@@ -325,7 +285,7 @@ def main() -> None:
     database_url = os.getenv("DATABASE_URL")
     session_service = postgres_sessions(database_url) if database_url else None
     runtime = AgentRuntime(chat_agent=chat, session_service=session_service)
-    app = AgroArthApp(runtime, public_url, os.getenv("AGROARTH_PREVIEW_PASSWORD", ""))
+    app = AgroArthApp(runtime, public_url)
     with private_catalog(database_url):
         run(app, host="0.0.0.0" if public_url else "127.0.0.1", port=config.port,
             ws_max_size=16384, access_log=False)

@@ -9,5 +9,3 @@ services:
     envVars:
       - key: GOOGLE_API_KEY
         sync: false
-      - key: AGROARTH_PREVIEW_PASSWORD
-        generateValue: true
