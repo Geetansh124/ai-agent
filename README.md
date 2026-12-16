@@ -115,6 +115,16 @@ Add a Neon PostgreSQL connection string as a secret in Render and redeploy.
 A reopened page can resume the existing conversation from its browser tab
 after a server restart. Chat events and the voice weather city use ADK
 database state. The preview has a shared access password and browser-tab
-conversation tokens. It does not provide cross-device account history. The source PDFs and local index
-need a private corpus import before catalog retrieval is available on Render.
+conversation tokens. It does not provide cross-device account history. To enable catalog retrieval, prepare an index from PDFs approved for this
+preview and import it from a trusted machine with the same `DATABASE_URL`.
+The import stores the matching source PDFs, passages, and optional vector
+database in private PostgreSQL.
+
+```powershell
+python -m agroarth_agent.rag_snapshot --index 'path/to/index.json' --sources 'path/to/RAG docs'
+```
+
+Redeploy or restart the preview after import. The server loads the snapshot
+into its temporary filesystem on startup. The public repository contains
+only source metadata.
 Users can attach a PDF in chat for the current turn.

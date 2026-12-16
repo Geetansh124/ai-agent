@@ -1,3 +1,4 @@
+import os
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -37,8 +38,13 @@ def normalize(value: str) -> str:
     return re.sub(r"[\W_]+", " ", value).strip()
 
 
+def source_root() -> Path:
+    return Path(os.getenv("AGROARTH_RAG_SOURCE_ROOT") or SOURCE_ROOT).resolve()
+
+
 def source_catalog() -> dict[str, Source]:
-    reference_readme = SOURCE_ROOT / "reference_pdfs" / "README.md"
+    root = source_root()
+    reference_readme = root / "reference_pdfs" / "README.md"
     try:
         links = dict(REFERENCE_LINK.findall(reference_readme.read_text(encoding="utf-8")))
     except (OSError, UnicodeError):
@@ -46,7 +52,7 @@ def source_catalog() -> dict[str, Source]:
 
     catalog = {}
     for folder_name, default_publisher in FOLDERS.items():
-        folder = SOURCE_ROOT / folder_name
+        folder = root / folder_name
         if folder.resolve() != folder:
             continue
         for path in sorted(folder.glob("*.pdf")):

@@ -16,6 +16,7 @@ from google.adk.live import LiveRequestQueue
 from google.genai import types
 
 from .agent import root_agent
+from .rag_snapshot import private_catalog
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
 
@@ -278,8 +279,9 @@ def main() -> None:
     session_service = postgres_sessions(database_url) if database_url else None
     runtime = AgentRuntime(chat_agent=chat, session_service=session_service)
     app = AgroArthApp(runtime, public_url, os.getenv("AGROARTH_PREVIEW_PASSWORD", ""))
-    run(app, host="0.0.0.0" if public_url else "127.0.0.1", port=config.port,
-        ws_max_size=16384, access_log=False)
+    with private_catalog(database_url):
+        run(app, host="0.0.0.0" if public_url else "127.0.0.1", port=config.port,
+            ws_max_size=16384, access_log=False)
 
 
 if __name__ == "__main__":
