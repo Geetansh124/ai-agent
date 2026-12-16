@@ -1,13 +1,14 @@
 ﻿"""Move a reviewed RAG snapshot through private PostgreSQL, outside public Git."""
 import argparse
 import hashlib
+import hmac
 import io
 import os
 import re
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 from .rag import index_path, load_index
 from .rag_vectors import database_path
@@ -74,13 +75,41 @@ def extract_snapshot(snapshot: bytes, destination: Path) -> None:
                     output.write(chunk)
 
 
-def upload_snapshot(database_url: str, snapshot: bytes) -> None:
+def bootstrap_signature(database_url: str, digest: str) -> str:
+    message = f"agroarth-private-corpus-bootstrap-v1:{digest}".encode()
+    return hmac.digest(database_url.encode(), message, "sha256").hex()
+
+
+def validate_snapshot(snapshot: bytes) -> str:
+    with TemporaryDirectory(prefix="agroarth-corpus-check-") as directory:
+        root = Path(directory)
+        try:
+            extract_snapshot(snapshot, root)
+        except (BadZipFile, OSError, RuntimeError) as error:
+            raise ValueError("Invalid private corpus archive.") from error
+        documents = load_index(root / INDEX)
+        if not documents:
+            raise ValueError("The private corpus index is empty or invalid.")
+        for name, entry in documents.items():
+            if not SOURCE_NAME.fullmatch(name) or not (root / name).is_file():
+                raise ValueError("A source PDF is missing from the corpus.")
+            if hashlib.sha256((root / name).read_bytes()).hexdigest() != entry.get("digest"):
+                raise ValueError("A source PDF differs from the indexed version.")
+    return hashlib.sha256(snapshot).hexdigest()
+
+
+def upload_snapshot(database_url: str, snapshot: bytes, *, replace: bool = True) -> bool:
     with _connect(database_url) as db:
         db.execute("""CREATE TABLE IF NOT EXISTS agroarth_rag_snapshot (
                         slot INTEGER PRIMARY KEY CHECK (slot = 1),
                         payload BYTEA NOT NULL)""")
-        db.execute("""INSERT INTO agroarth_rag_snapshot (slot, payload) VALUES (1, %s)
-                      ON CONFLICT (slot) DO UPDATE SET payload = EXCLUDED.payload""", (snapshot,))
+        if replace:
+            statement = """INSERT INTO agroarth_rag_snapshot (slot, payload) VALUES (1, %s)
+                           ON CONFLICT (slot) DO UPDATE SET payload = EXCLUDED.payload"""
+        else:
+            statement = """INSERT INTO agroarth_rag_snapshot (slot, payload) VALUES (1, %s)
+                           ON CONFLICT (slot) DO NOTHING"""
+        return db.execute(statement, (snapshot,)).rowcount == 1
 
 
 @contextmanager

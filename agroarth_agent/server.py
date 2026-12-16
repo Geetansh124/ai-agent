@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -16,7 +17,7 @@ from google.adk.live import LiveRequestQueue
 from google.genai import types
 
 from .agent import root_agent
-from .rag_snapshot import private_catalog
+from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
 
@@ -114,6 +115,10 @@ class AgroArthApp:
         scheme = "https" if scope.get("scheme") in {"https", "wss"} else "http"
         origin = headers.get(b"origin")
         host = headers.get(b"host", b"").lower()
+        if (not is_socket and self.public_host and host == self.public_host
+                and scope["path"] == "/internal/bootstrap-corpus" and scope["method"] == "POST"):
+            await self.bootstrap_corpus(headers, receive, send)
+            return
         if self.public_host:
             expected_origin = b"https://" + self.public_host
             same_origin = host == self.public_host and (origin == expected_origin or (origin is None and not is_socket))
@@ -143,6 +148,41 @@ class AgroArthApp:
             await _reply(send, 403, {"error": "Use the app from its own browser origin."})
         else:
             await self.http(scope, receive, send)
+
+    async def bootstrap_corpus(self, headers, receive, send) -> None:
+        database_url = os.getenv("DATABASE_URL")
+        digest = headers.get(b"x-agroarth-corpus-sha256", b"").decode("ascii", "replace")
+        signature = headers.get(b"x-agroarth-corpus-signature", b"")
+        if (not database_url or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+                or not hmac.compare_digest(signature, bootstrap_signature(database_url, digest).encode())):
+            await _reply(send, 403, {"error": "Private corpus authorization failed."})
+            return
+        payload = bytearray()
+        while True:
+            request = await receive()
+            if request["type"] == "http.disconnect":
+                return
+            payload.extend(request.get("body", b""))
+            if len(payload) > MAX_BUNDLE:
+                await _reply(send, 413, {"error": "Private corpus exceeds the preview size limit."})
+                return
+            if not request.get("more_body"):
+                break
+        if not hmac.compare_digest(hashlib.sha256(payload).hexdigest(), digest):
+            await _reply(send, 400, {"error": "Private corpus checksum mismatch."})
+            return
+        try:
+            snapshot = bytes(payload)
+            await asyncio.to_thread(validate_snapshot, snapshot)
+            created = await asyncio.to_thread(upload_snapshot, database_url, snapshot, replace=False)
+        except ValueError as error:
+            await _reply(send, 400, {"error": str(error)})
+            return
+        except Exception:
+            await _reply(send, 502, {"error": "Could not store the private corpus in PostgreSQL."})
+            return
+        await _reply(send, 201 if created else 409, {"created": created, "sha256": digest} if created
+                     else {"error": "A private corpus is already present."})
 
     async def http(self, scope, receive, send) -> None:
         path, method = scope["path"], scope["method"]
