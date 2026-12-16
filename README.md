@@ -100,3 +100,16 @@ voice agent reads the forecast. Browser geolocation is disabled.
 The local preview uses Open-Meteo’s public API. For commercial use,
 configure `AGROARTH_OPEN_METEO_API_KEY` with the appropriate plan.
 [Forecast API](https://open-meteo.com/en/docs)
+
+
+## Render Free preview
+
+The root `render.yaml` defines a free, password-protected web service. Connect
+the repository as a Render Blueprint and store the Gemini API key as the
+`GOOGLE_API_KEY` secret. Render generates `AGROARTH_PREVIEW_PASSWORD`.
+Open the HTTPS preview and enter username `preview` with that password.
+Browser microphone use requires the HTTPS URL.
+
+The preview uses in-memory conversations. The source PDFs and local index
+need a private corpus import before catalog retrieval is available on Render.
+Users can attach a PDF in chat for the current turn.

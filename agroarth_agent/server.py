@@ -2,10 +2,15 @@
 
 import argparse
 import asyncio
+import base64
+import hmac
 import json
 import os
+import time
 from contextlib import aclosing
+from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from google.adk.live import LiveRequestQueue
 from google.genai import types
@@ -52,8 +57,43 @@ async def _body(receive) -> dict:
 
 
 class AgroArthApp:
-    def __init__(self, runtime: AgentRuntime):
+    def __init__(self, runtime: AgentRuntime, public_url: str = "", preview_password: str = ""):
         self.runtime = runtime
+        self.preview_password = preview_password.encode()
+        self.public_host = b""
+        if public_url:
+            url = urlsplit(public_url)
+            if (url.scheme != "https" or not url.hostname or url.username or url.password
+                    or url.path not in ("", "/") or url.query or url.fragment):
+                raise ValueError("The hosted origin must be a single HTTPS origin.")
+            if len(self.preview_password) < 24:
+                raise ValueError("Set a preview password of at least 24 characters for hosted previews.")
+            self.public_host = url.netloc.lower().encode("ascii")
+
+    def preview_cookie(self, headers: dict) -> bool:
+        try:
+            cookies = SimpleCookie(headers.get(b"cookie", b"").decode("latin-1"))
+            expires, signature = cookies["agroarth_preview"].value.split(".", 1)
+            expected = hmac.digest(self.preview_password, expires.encode("ascii"), "sha256").hex()
+            return int(expires) > time.time() and hmac.compare_digest(signature.encode("ascii"), expected.encode("ascii"))
+        except (CookieError, KeyError, ValueError):
+            return False
+
+    def preview_response(self, send, issue_cookie: bool):
+        async def wrapped(message):
+            if message["type"] == "http.response.start":
+                headers = [(key, value) for key, value in message["headers"] if key != b"content-security-policy"]
+                headers.append((b"content-security-policy",
+                                b"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+                                b"connect-src 'self' wss://" + self.public_host))
+                if issue_cookie:
+                    expires = str(int(time.time()) + 3600).encode()
+                    signature = hmac.digest(self.preview_password, expires, "sha256").hex().encode()
+                    headers.append((b"set-cookie", b"agroarth_preview=" + expires + b"." + signature
+                                    + b"; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=3600"))
+                message = {**message, "headers": headers}
+            await send(message)
+        return wrapped
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":
@@ -64,13 +104,38 @@ class AgroArthApp:
             await send({"type": "lifespan.shutdown.complete"})
             return
 
+        is_socket = scope["type"] == "websocket"
+        if not is_socket and scope["path"] == "/healthz" and scope["method"] in {"GET", "HEAD"}:
+            await _respond(send, 200, b"ok" if scope["method"] == "GET" else b"", "text/plain")
+            return
+
         headers = dict(scope.get("headers", []))
         scheme = "https" if scope.get("scheme") in {"https", "wss"} else "http"
         origin = headers.get(b"origin")
-        host = headers.get(b"host", b"")
-        local_host = host.partition(b":")[0] in {b"127.0.0.1", b"localhost"}
-        same_origin = local_host and (origin is None or origin == scheme.encode() + b"://" + host)
-        if scope["type"] == "websocket":
+        host = headers.get(b"host", b"").lower()
+        if self.public_host:
+            expected_origin = b"https://" + self.public_host
+            same_origin = host == self.public_host and (origin == expected_origin or (origin is None and not is_socket))
+            if same_origin:
+                authorized = self.preview_cookie(headers)
+                if not is_socket and not authorized:
+                    credentials = b"Basic " + base64.b64encode(b"preview:" + self.preview_password)
+                    if not hmac.compare_digest(headers.get(b"authorization", b""), credentials):
+                        await send({"type": "http.response.start", "status": 401, "headers": [
+                            (b"www-authenticate", b'Basic realm="AgroArth preview"'),
+                            (b"cache-control", b"no-store"), (b"content-type", b"text/plain; charset=utf-8"),
+                        ]})
+                        await send({"type": "http.response.body", "body": b"Enter the AgroArth preview credentials."})
+                        return
+                if is_socket:
+                    same_origin = authorized
+                else:
+                    send = self.preview_response(send, issue_cookie=not authorized)
+        else:
+            local_host = host.partition(b":")[0] in {b"127.0.0.1", b"localhost"}
+            same_origin = local_host and (origin is None or origin == scheme.encode() + b"://" + host)
+
+        if is_socket:
             await receive()
             await self.voice(scope["path"], same_origin, receive, send)
         elif not same_origin:
@@ -195,10 +260,14 @@ def main() -> None:
     load_dotenv_for_agent(agent_dir.name, str(agent_dir.parent))
 
     arguments = argparse.ArgumentParser(description="Run the local AgroArth ADK app.")
-    arguments.add_argument("--port", default=8000, type=int)
+    arguments.add_argument("--port", default=os.getenv("PORT", "8000"), type=int)
     config = arguments.parse_args()
     chat = root_agent.model_copy(update={"model": os.getenv("AGROARTH_MODEL") or root_agent.model})
-    run(AgroArthApp(AgentRuntime(chat_agent=chat)), host="127.0.0.1", port=config.port,
+    public_url = os.getenv("RENDER_EXTERNAL_URL", "")
+    if os.getenv("RENDER") == "true" and not public_url:
+        raise SystemExit("Render must provide RENDER_EXTERNAL_URL.")
+    app = AgroArthApp(AgentRuntime(chat_agent=chat), public_url, os.getenv("AGROARTH_PREVIEW_PASSWORD", ""))
+    run(app, host="0.0.0.0" if public_url else "127.0.0.1", port=config.port,
         ws_max_size=16384, access_log=False)
 
 

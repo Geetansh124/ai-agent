@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: agroarth-voice-preview
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m agroarth_agent.server
+    healthCheckPath: /healthz
+    envVars:
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: AGROARTH_PREVIEW_PASSWORD
+        generateValue: true
