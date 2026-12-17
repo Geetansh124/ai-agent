@@ -88,6 +88,8 @@ validation. Before production, move the review manifest into the publication
 pipeline and evaluate retrieval against a reviewed multilingual test set.
 
 
+During a voice conversation, say “Switch to Tamil” or select a language from the picker to keep talking in that language.
+
 ## Weather by voice
 
 Select **Start voice** and say “What’s the weather in Pune?” AgroArth

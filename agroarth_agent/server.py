@@ -276,7 +276,9 @@ class AgroArthApp:
             return
         async with session.voice_lock:
             await send({"type": "websocket.accept"})
-            queue = LiveRequestQueue()
+            language = record.state.get("language", DEFAULT_LANGUAGE)
+            pending_language = asyncio.Queue(maxsize=1)
+            queue = None
 
             async def emit(kind, text="", **fields):
                 await send({"type": "websocket.send", "text": json.dumps({"kind": kind, "text": text, **fields})})
@@ -285,25 +287,35 @@ class AgroArthApp:
                 while True:
                     event = await receive()
                     if event["type"] == "websocket.disconnect":
-                        return False
+                        return
                     if audio := event.get("bytes"):
-                        if len(audio) <= 8192 and len(audio) % 2 == 0:
+                        if queue is not None and len(audio) <= 8192 and len(audio) % 2 == 0:
                             queue.send_realtime(types.Blob(data=audio, mime_type="audio/pcm;rate=16000"))
                     elif raw := event.get("text"):
                         message = json.loads(raw)
                         if not isinstance(message, dict):
                             raise ValueError("Invalid voice message.")
-                        if message.get("type") == "mic_end":
-                            queue.send_audio_stream_end()
+                        if message.get("type") == "language":
+                            requested = message.get("language")
+                            if not isinstance(requested, str) or requested not in LANGUAGES:
+                                await emit("language_error", "Choose a language from the list.")
+                            elif pending_language.full():
+                                await emit("language_error", "A language change is already in progress.")
+                            else:
+                                pending_language.put_nowait(requested)
+                        elif message.get("type") == "mic_end":
+                            if queue is not None:
+                                queue.send_audio_stream_end()
                         elif (message.get("type") == "text" and isinstance(message.get("text"), str)
                               and 0 < len(message["text"].strip()) <= 8000):
-                            queue.send_content(types.Content(role="user", parts=[types.Part(text=message["text"])]))
+                            if queue is not None:
+                                queue.send_content(types.Content(role="user", parts=[types.Part(text=message["text"])]))
                         else:
                             raise ValueError("Invalid voice message.")
 
-            async def downstream():
+            async def downstream(requests, active_language):
                 async with aclosing(self.runtime.live_events(
-                    key, queue, record.state.get("language", DEFAULT_LANGUAGE),
+                    key, requests, active_language,
                     await self.runtime.profile_memory.get(browser),
                 )) as events:
                     async for event in events:
@@ -322,17 +334,54 @@ class AgroArthApp:
                                 answer = (part.function_response.response or {}).get("answer")
                                 if answer:
                                     await emit("sources", answer)
+                            if part.function_response and part.function_response.name == "change_spoken_language":
+                                requested = (part.function_response.response or {}).get("language")
+                                if isinstance(requested, str) and requested in LANGUAGES and requested != active_language:
+                                    return requested
                             if part.function_call and part.function_call.name == "ask_documents":
                                 await emit("working", "Checking the document evidence…")
                         if event.turn_complete and event.interaction_status != types.InteractionStatus.IN_PROGRESS:
                             await emit("complete")
-                return True
+                return None
 
-            tasks = {asyncio.create_task(upstream()), asyncio.create_task(downstream())}
+            incoming = asyncio.create_task(upstream())
             close = True
             try:
-                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                close = all(task.result() for task in done)
+                changed = False
+                while True:
+                    queue = LiveRequestQueue()
+                    if changed:
+                        await emit("language", language=language)
+                    playback = asyncio.create_task(downstream(queue, language))
+                    update = asyncio.create_task(pending_language.get())
+                    next_language = None
+                    try:
+                        while True:
+                            done, _ = await asyncio.wait({incoming, playback, update},
+                                                         return_when=asyncio.FIRST_COMPLETED)
+                            if incoming in done:
+                                incoming.result()
+                                close = False
+                                break
+                            next_language = update.result() if update in done else playback.result()
+                            if next_language != language:
+                                if next_language is not None:
+                                    await emit("switching_language", language=next_language)
+                                break
+                            await emit("language", language=language)
+                            update = asyncio.create_task(pending_language.get())
+                    finally:
+                        queue.close()
+                        queue = None
+                        for task in (playback, update):
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(playback, update, return_exceptions=True)
+                    if not close or next_language is None:
+                        break
+                    await self.runtime.set_language(record, next_language)
+                    language = next_language
+                    changed = True
             except (OSError, asyncio.CancelledError):
                 close = False
             except Exception as error:
@@ -340,11 +389,9 @@ class AgroArthApp:
                            if isinstance(error, ValueError) else provider_message(error))
                 await emit("error", message)
             finally:
-                queue.close()
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+                if not incoming.done():
+                    incoming.cancel()
+                await asyncio.gather(incoming, return_exceptions=True)
             if close:
                 await send({"type": "websocket.close", "code": 1000})
 

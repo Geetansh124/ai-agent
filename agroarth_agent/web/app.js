@@ -59,7 +59,8 @@ async function listConversations() {
 function setSessionControls(busy) {
   newSession.disabled = busy;
   sessions.disabled = busy || !sessions.options.length;
-  languageSelect.disabled = busy || !activeSession;
+  languageSelect.disabled = busy || !activeSession || Boolean(voiceSession &&
+    (voiceSession.switching || voiceSession.socket?.readyState !== WebSocket.OPEN));
 }
 
 function showLanguage(language) {
@@ -150,7 +151,11 @@ clearProfile.addEventListener("click", () => void updateMemory(""));
 languageSelect.addEventListener("change", async () => {
   if (!activeSession) return;
   const language = languageSelect.value;
-  if (voiceSession) stopVoice(voiceSession, "");
+  if (voiceSession?.socket?.readyState === WebSocket.OPEN) {
+    markLanguageSwitch(voiceSession);
+    voiceSession.socket.send(JSON.stringify({ type: "language", language }));
+    return;
+  }
   setSessionControls(true);
   sendButton.disabled = voiceButton.disabled = true;
   try {
@@ -254,7 +259,7 @@ composer.addEventListener("submit", async (event) => {
   event.preventDefault();
   const text = message.value.trim();
   const pdf = attachment;
-  if ((!text && !pdf) || sendButton.disabled || !activeSession) return;
+  if ((!text && !pdf) || sendButton.disabled || !activeSession || voiceSession?.switching) return;
   const session = activeSession;
   sendButton.disabled = true;
   setSessionControls(true);
@@ -302,7 +307,17 @@ function stopVoice(voice, detail = "Voice stopped.") {
   if (voice.audio && voice.audio.state !== "closed") void voice.audio.close();
   voiceButton.textContent = "Start voice";
   voiceButton.setAttribute("aria-pressed", "false");
+  showLanguage(activeLanguage);
+  setSessionControls(sendButton.disabled);
   status.textContent = detail;
+}
+
+function markLanguageSwitch(voice) {
+  voice.switching = true;
+  clearAudio(voice);
+  voice.transcripts = {};
+  languageSelect.disabled = true;
+  status.textContent = "Switching language…";
 }
 
 function playVoice(voice, data) {
@@ -324,12 +339,27 @@ function playVoice(voice, data) {
 function handleVoice(voice, event) {
   if (voiceSession !== voice) return;
   if (event.data instanceof ArrayBuffer) {
-    playVoice(voice, event.data);
+    if (!voice.switching) playVoice(voice, event.data);
     return;
   }
-  const { kind, text, finished } = JSON.parse(event.data);
+  const { kind, text, finished, language } = JSON.parse(event.data);
+  if (kind === "switching_language") {
+    markLanguageSwitch(voice);
+    return;
+  }
+  if (kind === "language" || kind === "language_error") {
+    voice.switching = false;
+    showLanguage(kind === "language" ? language : activeLanguage);
+    setSessionControls(sendButton.disabled);
+    status.textContent = kind === "language" ? "Language changed. You can keep speaking." : text;
+    return;
+  }
+  if (kind === "error") {
+    stopVoice(voice, text);
+    return;
+  }
+  if (voice.switching) return;
   if (kind === "interrupted") clearAudio(voice);
-  if (kind === "error") stopVoice(voice, text);
   if (kind === "working") status.textContent = text;
   if (kind === "sources") addTurn("Document answer", text);
   if (kind === "complete" || kind === "interrupted") {
@@ -357,6 +387,7 @@ voiceButton.addEventListener("click", async () => {
   const session = activeSession;
   const voice = { playing: new Set(), nextAudio: 0, transcripts: {} };
   voiceSession = voice;
+  languageSelect.disabled = true;
   voiceButton.textContent = "Stop voice";
   voiceButton.setAttribute("aria-pressed", "true");
   status.textContent = "Connecting voice…";
@@ -385,10 +416,13 @@ voiceButton.addEventListener("click", async () => {
       if (voiceSession !== voice) return;
       voice.node = new AudioWorkletNode(voice.audio, "agroarth-microphone");
       voice.node.port.onmessage = ({ data }) => {
-        if (voice.socket.readyState === WebSocket.OPEN && voice.socket.bufferedAmount < 32000) voice.socket.send(data);
+        if (!voice.switching && voice.socket.readyState === WebSocket.OPEN && voice.socket.bufferedAmount < 32000) {
+          voice.socket.send(data);
+        }
       };
       voice.audio.createMediaStreamSource(voice.stream).connect(voice.node);
       voice.node.connect(voice.audio.destination);
+      setSessionControls(sendButton.disabled);
       status.textContent = "Voice is connected. You can speak now.";
     };
   } catch (error) {

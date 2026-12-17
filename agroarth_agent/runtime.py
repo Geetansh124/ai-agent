@@ -69,6 +69,19 @@ class AgentRuntime:
             except (KeyError, ProviderFailure) as error:
                 return {"error": str(error) if isinstance(error, ProviderFailure) else "This chat session expired."}
 
+        def change_spoken_language(language: str) -> dict:
+            """Request a language change explicitly asked for by the current speaker.
+
+            Args:
+                language: One of en (English), hi (Hindi), bn (Bengali), te (Telugu),
+                    mr (Marathi), or ta (Tamil).
+            """
+            if language not in LANGUAGES:
+                return {"error": "Ask the speaker to choose English, Hindi, Bengali, Telugu, Marathi, or Tamil."}
+            if language == reply_language.get():
+                return {"message": "This language is already active."}
+            return {"language": language}
+
         async def get_weather(tool_context: ToolContext, place: str = "") -> dict:
             """Get current conditions and a seven-day forecast.
 
@@ -102,6 +115,10 @@ class AgentRuntime:
 
         def voice_instruction(_: ReadonlyContext) -> str:
             instruction = """You are AgroArth's voice assistant. Speak in the user's language.
+When the current speaker explicitly asks to change the conversation language, call change_spoken_language
+with its code. Accept requests in any of the supported languages. A successful request changes the language
+for the rest of this conversation. If the language is unsupported, tell the speaker which languages are available.
+A speaker using another language without requesting a change does not change the saved selection.
 Call ask_documents for agricultural facts and PDF questions unless the answer is already established
 by the earlier attachment evidence below. Then answer from that evidence and cite its filename.
 Present the tool's answer faithfully and read its source citation when present. Use the same filename
@@ -123,7 +140,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
             name="agroarth_voice",
             model=voice_model or os.getenv("AGROARTH_VOICE_MODEL") or "gemini-4-live",
             instruction=voice_instruction,
-            tools=[ask_documents, get_weather, manage_weather_location,
+            tools=[change_spoken_language, ask_documents, get_weather, manage_weather_location,
                    calculate_farm_totals, convert_weight],
         )
         self.voice = self._runner(voice_agent, "agroarth_voice")

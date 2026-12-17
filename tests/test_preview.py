@@ -1,12 +1,52 @@
 ﻿import unittest
+import asyncio
 import json
 from unittest.mock import AsyncMock, patch
+
+from google.adk.events import Event
+from google.genai import types
 
 from agroarth_agent.runtime import AgentRuntime
 from agroarth_agent.server import AgroArthApp
 
 
 class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
+    async def test_voice_switches_language_on_the_same_socket(self):
+        runtime = AgentRuntime()
+        self.addAsyncCleanup(runtime.close)
+        key = await runtime.create_session("owner")
+        app = AgroArthApp(runtime)
+        frames, output, models = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
+        events = asyncio.Queue()
+
+        async def live_events(key, requests, language, profile):
+            await models.put(language)
+            while True:
+                yield await events.get()
+
+        runtime.live_events = live_events
+        socket = asyncio.create_task(app.voice(f"/api/voice/{key}", True, frames.get, output.put, "owner"))
+        async with asyncio.timeout(4):
+            try:
+                self.assertEqual((await output.get())["type"], "websocket.accept")
+                self.assertEqual(await models.get(), "en")
+                await frames.put({"type": "websocket.receive",
+                                  "text": json.dumps({"type": "language", "language": "hi"})})
+                self.assertEqual(json.loads((await output.get())["text"])["kind"], "switching_language")
+                self.assertEqual(json.loads((await output.get())["text"])["language"], "hi")
+                self.assertEqual(await models.get(), "hi")
+
+                await events.put(Event(author="agroarth_voice", content=types.Content(parts=[
+                    types.Part.from_function_response(name="change_spoken_language", response={"language": "ta"}),
+                ])))
+                self.assertEqual(json.loads((await output.get())["text"])["kind"], "switching_language")
+                self.assertEqual(json.loads((await output.get())["text"])["language"], "ta")
+                self.assertEqual(await models.get(), "ta")
+                self.assertEqual((await runtime.conversation_record("owner", key)).state["language"], "ta")
+            finally:
+                await frames.put({"type": "websocket.disconnect"})
+                await socket
+
     async def test_public_frontend_and_same_origin_sessions(self):
         runtime = AgentRuntime()
         self.addAsyncCleanup(runtime.close)
