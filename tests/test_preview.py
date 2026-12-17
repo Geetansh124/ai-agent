@@ -62,7 +62,22 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await request("/api/session", own_headers, "POST",
                                         payload={"session": first_key}))[0]["status"], 200)
         self.assertEqual((await request(f"/api/sessions/{first_key}/history", own_headers))[0]["status"], 200)
+        language_path = f"/api/sessions/{first_key}/language"
+        for language in ("en", "hi", "bn", "te", "mr", "ta"):
+            result = await request(language_path, own_headers, "POST", payload={"language": language})
+            self.assertEqual(result[0]["status"], 200)
+            history = await request(f"/api/sessions/{first_key}/history", own_headers)
+            self.assertEqual(json.loads(history[1]["body"])["language"], language)
+        self.assertEqual((await request(language_path, own_headers, "POST",
+                                        payload={"language": ["fr"]}))[0]["status"], 400)
+        with patch.object(runtime, "answer", new_callable=AsyncMock, return_value="வணக்கம்") as answer:
+            await request("/api/chat", own_headers, "POST", payload={"session": first_key, "text": "Hello"})
+            answer.assert_awaited_once_with(first_key, "Hello", None, language="ta")
+        history = await request(f"/api/sessions/{second_key}/history", own_headers)
+        self.assertEqual(json.loads(history[1]["body"])["language"], "en")
         for foreign_headers in (other_headers, [(b"origin", origin)]):
+            self.assertEqual((await request(language_path, foreign_headers, "POST",
+                                            payload={"language": "en"}))[0]["status"], 404)
             self.assertEqual((await request("/api/session", foreign_headers, "POST",
                                             payload={"session": first_key}))[0]["status"], 404)
             self.assertEqual((await request(f"/api/sessions/{first_key}/history", foreign_headers))[0]["status"], 404)

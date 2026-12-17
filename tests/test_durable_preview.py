@@ -18,6 +18,8 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
             try:
                 token = await first.create_session("browser-one")
                 other = await first.create_session("browser-one")
+                preference = await first.conversation_record("browser-one", token)
+                await first.set_language(preference, "mr")
                 voice = await first.session_service.get_session(
                     app_name=first.voice.app_name, user_id=token, session_id=token
                 )
@@ -45,6 +47,8 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(recovered.weather.location.name, "Pune, Maharashtra")
                 self.assertIsNone((await second.owned_conversation("browser-one", other)).weather.location)
                 self.assertIsNone(await second.owned_conversation("browser-two", token))
+                preference = await second.conversation_record("browser-one", token)
+                self.assertEqual(preference.state.get("language"), "mr")
                 self.assertEqual({record["session"] for record in await second.list_conversations("browser-one")},
                                  {other, token})
                 self.assertEqual(await second.conversation_history(token), [

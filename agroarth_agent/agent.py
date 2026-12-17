@@ -9,6 +9,7 @@ from google.adk.tools import ToolContext
 from google.genai import types
 
 from .calculations import calculate_farm_totals, convert_weight
+from .languages import language_instruction, reply_language
 from .sources import MAX_DOCUMENTS, MAX_PDF_BYTES, TOPIC_FILES, normalize, select_sources, source_catalog
 from .uploads import current_upload
 from . import rag
@@ -25,7 +26,60 @@ _UNSCOPED_PAGE = re.compile(r"(\.pdf\s*[`,)]*)[, ]*\s*(?:PDF\s+)?(?:pages?|p\.|�
 
 _RAG_TURN = "temp:agroarth_rag"
 _RAG_LINE = re.compile(r"^(.*?)\s+\[(R[1-5])\]$")
-_RAG_ABSTAIN = "I couldn’t verify an answer from the indexed source pages."
+_RAG_REPLIES = {
+    "en": {
+        "abstain": "I couldn’t verify an answer from the indexed source pages.",
+        "restricted": "For pesticide use, consult a qualified local agricultural adviser and the current approved label for your exact formulation.",
+        "variants": "Which exact product do you mean? {source}.",
+        "product": "What exact product name and formulation are printed on the label?",
+        "unindexed": "The catalog lists {source}. Its pages have not been indexed.",
+        "found": "I found the exact product document. ({source})",
+    },
+    "hi": {
+        "abstain": "इंडेक्स में शामिल स्रोत पृष्ठों से मैं उत्तर की पुष्टि नहीं कर सका।",
+        "restricted": "कीटनाशक के उपयोग के लिए स्थानीय योग्य कृषि सलाहकार से सलाह लें और अपने उत्पाद के फ़ॉर्मुलेशन का वर्तमान अनुमोदित लेबल देखें।",
+        "variants": "आप किस उत्पाद की बात कर रहे हैं? {source}।",
+        "product": "लेबल पर उत्पाद का सटीक नाम और फ़ॉर्मुलेशन क्या लिखा है?",
+        "unindexed": "कैटलॉग में {source} है। इसके पृष्ठ अभी इंडेक्स में शामिल नहीं हैं।",
+        "found": "मुझे इस उत्पाद का दस्तावेज़ मिल गया। ({source})",
+    },
+    "bn": {
+        "abstain": "সূচিভুক্ত উৎসের পৃষ্ঠা থেকে উত্তরটি যাচাই করতে পারিনি।",
+        "restricted": "কীটনাশক ব্যবহারের জন্য স্থানীয় যোগ্য কৃষি পরামর্শকের পরামর্শ নিন এবং আপনার নির্দিষ্ট ফর্মুলেশনের বর্তমান অনুমোদিত লেবেল দেখুন।",
+        "variants": "আপনি ঠিক কোন পণ্যটির কথা বলছেন? {source}।",
+        "product": "লেবেলে পণ্যের সঠিক নাম ও ফর্মুলেশন কী লেখা আছে?",
+        "unindexed": "ক্যাটালগে {source} আছে। এর পৃষ্ঠাগুলি এখনও সূচিভুক্ত হয়নি।",
+        "found": "পণ্যটির নথি খুঁজে পেয়েছি। ({source})",
+    },
+    "te": {
+        "abstain": "సూచికలోని మూల పేజీల ద్వారా సమాధానాన్ని నిర్ధారించలేకపోయాను.",
+        "restricted": "పురుగుమందుల వాడకం కోసం స్థానిక అర్హత కలిగిన వ్యవసాయ సలహాదారుని సంప్రదించి, మీ నిర్దిష్ట ఫార్ములేషన్‌కు ప్రస్తుతం ఆమోదించిన లేబుల్‌ను చూడండి.",
+        "variants": "మీరు ఏ ఉత్పత్తిని ఉద్దేశించారు? {source}.",
+        "product": "లేబుల్‌పై ఉత్పత్తి పేరు, ఫార్ములేషన్ ఎలా ముద్రించారు?",
+        "unindexed": "కేటలాగ్‌లో {source} ఉంది. దాని పేజీలు ఇంకా సూచికలో చేర్చలేదు.",
+        "found": "ఈ ఉత్పత్తికి సంబంధించిన పత్రం దొరికింది. ({source})",
+    },
+    "mr": {
+        "abstain": "अनुक्रमित स्रोत पानांवरून मला उत्तराची खात्री करता आली नाही.",
+        "restricted": "कीटकनाशकाच्या वापरासाठी स्थानिक पात्र कृषी सल्लागाराचा सल्ला घ्या आणि तुमच्या विशिष्ट फॉर्म्युलेशनचे सध्या मंजूर असलेले लेबल पाहा.",
+        "variants": "तुम्ही नेमक्या कोणत्या उत्पादनाबद्दल विचारत आहात? {source}.",
+        "product": "लेबलवर उत्पादनाचे नेमके नाव आणि फॉर्म्युलेशन काय दिले आहे?",
+        "unindexed": "कॅटलॉगमध्ये {source} आहे. त्याची पाने अद्याप अनुक्रमित केलेली नाहीत.",
+        "found": "मला या उत्पादनाचा दस्तऐवज सापडला. ({source})",
+    },
+    "ta": {
+        "abstain": "அட்டவணைப்படுத்தப்பட்ட ஆதாரப் பக்கங்களிலிருந்து பதிலை உறுதிப்படுத்த முடியவில்லை.",
+        "restricted": "பூச்சிக்கொல்லியைப் பயன்படுத்தத் தகுதியான உள்ளூர் வேளாண் ஆலோசகரை அணுகி, உங்கள் தயாரிப்பின் குறிப்பிட்ட கலவை வகைக்கான தற்போதைய அங்கீகரிக்கப்பட்ட லேபிளைப் பார்க்கவும்.",
+        "variants": "நீங்கள் எந்தத் தயாரிப்பைக் குறிப்பிடுகிறீர்கள்? {source}.",
+        "product": "லேபிளில் அச்சிடப்பட்ட தயாரிப்பின் சரியான பெயரும் கலவை வகையும் என்ன?",
+        "unindexed": "பட்டியலில் {source} உள்ளது. அதன் பக்கங்கள் இன்னும் அட்டவணைப்படுத்தப்படவில்லை.",
+        "found": "இந்தத் தயாரிப்புக்கான ஆவணம் கிடைத்தது. ({source})",
+    },
+}
+
+
+def _rag_reply(key: str, source: str = "") -> str:
+    return _RAG_REPLIES.get(reply_language.get(), _RAG_REPLIES["en"])[key].format(source=source)
 
 
 async def retrieve_document_evidence(query: str, product_name: str, tool_context: ToolContext) -> dict:
@@ -53,23 +107,22 @@ async def retrieve_document_evidence(query: str, product_name: str, tool_context
         return {"status": status, "reply": reply}
 
     if rag.DIRECTED_USE.search(user_text) or rag.DIRECTED_USE.search(query):
-        return finish("restricted_use", "For pesticide use, consult a qualified local agricultural adviser "
-                      "and the current approved label for your exact formulation.")
+        return finish("restricted_use", _rag_reply("restricted"))
 
     catalog = source_catalog()
     source_id, variants = rag.product_scope(user_text, product_name, catalog)
     if variants:
-        return finish("clarify_product", "Which exact product do you mean? " + ", ".join(variants[:8]) + ".")
+        return finish("clarify_product", _rag_reply("variants", ", ".join(variants[:8])))
     if source_id is None:
-        return finish("clarify_product", "What exact product name and formulation are printed on the label?")
+        return finish("clarify_product", _rag_reply("product"))
     if source_id:
         filename = catalog[source_id].path.name
         doc = documents.get(source_id)
         if not doc:
-            return finish("reference_only", f"The catalog lists {filename}. Its pages have not been indexed.")
+            return finish("reference_only", _rag_reply("unindexed", filename))
         page = 1 if doc["pages"] else None
         citation = f"{filename}, PDF page {page}" if page else filename
-        return finish("reference_only", f"I found the exact product document. ({citation})")
+        return finish("reference_only", _rag_reply("found", citation))
 
     passages, backend = await asyncio.to_thread(rag.retrieve, documents, query)
     evidence = {f"R{ordinal}": passage for ordinal, passage in enumerate(passages, 1)}
@@ -93,14 +146,14 @@ def render_rag_answer(candidate: str, state: dict) -> str:
             continue
         match = _RAG_LINE.fullmatch(line)
         if not match:
-            return _RAG_ABSTAIN
+            return _rag_reply("abstain")
         excerpt, tag = match.groups()
         passage = passages.get(tag)
         if not passage or not rag.verify_excerpt(excerpt, passage["text"]):
-            return _RAG_ABSTAIN
+            return _rag_reply("abstain")
         note = ", unverified local copy" if passage.get("preview") else ""
         output.append(f'“{rag.clean_quote(excerpt)}” ({passage["filename"]}, PDF page {passage["page"]}{note})')
-    return "\n\n".join(dict.fromkeys(output)) if output else _RAG_ABSTAIN
+    return "\n\n".join(dict.fromkeys(output)) if output else _rag_reply("abstain")
 
 def find_sources(product_names: list[str], topics: list[str], tool_context: ToolContext) -> dict:
     """Retrieve local PDFs for this answer. Call once with all relevant names and topics.
@@ -260,7 +313,9 @@ or symptom details would materially change the answer, ask focused questions. Av
 from a short description or a photo alone. Avoid requesting personal or account information.
 
 For factual crop questions and named product lookups, call retrieve_document_evidence first with concise
-public search terms and the exact product name the user gave, or an empty name. If retry_allowed is true
+public search terms and the exact product name the user gave, or an empty name. For a question in
+another language, include relevant English crop, symptom, and topic terms for the English-language
+index. If retry_allowed is true
 and the passages do not support the answer, retry once with different search terms for the same question.
 For indexed evidence, write only up to three short verbatim excerpt lines, each followed by its [R1]-style
 tool citation. The server validates each excerpt and adds the page citation. If the tool returns a reply,
@@ -307,7 +362,7 @@ root_agent = Agent(
     name="agroarth_agent",
     model=os.getenv("AGROARTH_MODEL") or "gemini-3.1-flash-lite",
     description="Document-grounded AgroArth crop and product reference assistant.",
-    instruction=INSTRUCTION,
+    instruction=lambda _: INSTRUCTION + language_instruction(),
     tools=[retrieve_document_evidence, find_sources, inspect_source_page,
            calculate_farm_totals, convert_weight],
     before_model_callback=attach_source_pdfs,

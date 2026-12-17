@@ -6,11 +6,13 @@ const fileInput = byId("file");
 const voiceButton = byId("voice");
 const message = byId("message");
 const sessions = byId("sessions");
+const languageSelect = byId("language");
 const newSession = byId("new-session");
 const sendButton = byId("send");
 const storageKey = "agroarth-conversation";
 let attachment = null;
 let activeSession = null;
+let activeLanguage = "en";
 let voiceSession = null;
 let dragDepth = 0;
 
@@ -52,12 +54,20 @@ async function listConversations() {
 function setSessionControls(busy) {
   newSession.disabled = busy;
   sessions.disabled = busy || !sessions.options.length;
+  languageSelect.disabled = busy || !activeSession;
+}
+
+function showLanguage(language) {
+  activeLanguage = language;
+  languageSelect.value = language;
+  message.lang = language;
 }
 
 async function openConversation(session) {
   if (voiceSession) stopVoice(voiceSession, "");
-  const { turns } = await request(`/api/sessions/${encodeURIComponent(session)}/history`);
+  const { turns, language } = await request(`/api/sessions/${encodeURIComponent(session)}/history`);
   activeSession = session;
+  showLanguage(language);
   sessions.value = session;
   try {
     sessionStorage.setItem(storageKey, session);
@@ -94,6 +104,24 @@ async function createConversation() {
 
 sessions.addEventListener("change", () => void changeConversation(() => sessions.value));
 newSession.addEventListener("click", () => void changeConversation(createConversation));
+languageSelect.addEventListener("change", async () => {
+  if (!activeSession) return;
+  const language = languageSelect.value;
+  if (voiceSession) stopVoice(voiceSession, "");
+  setSessionControls(true);
+  sendButton.disabled = voiceButton.disabled = true;
+  try {
+    const result = await request(`/api/sessions/${encodeURIComponent(activeSession)}/language`, { language });
+    showLanguage(result.language);
+    status.textContent = "";
+  } catch (error) {
+    showLanguage(activeLanguage);
+    status.textContent = error.message;
+  } finally {
+    setSessionControls(false);
+    sendButton.disabled = voiceButton.disabled = false;
+  }
+});
 
 void changeConversation(async () => {
   const previous = savedSession();

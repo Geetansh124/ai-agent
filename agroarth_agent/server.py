@@ -17,6 +17,7 @@ from google.adk.live import LiveRequestQueue
 from google.genai import types
 
 from .agent import root_agent
+from .languages import DEFAULT_LANGUAGE, LANGUAGES
 from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
@@ -200,15 +201,32 @@ class AgroArthApp:
             await _reply(send, 200, {"conversations": await self.runtime.list_conversations(browser)})
         elif method == "GET" and (history := re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{32})/history", path)):
             key = history[1]
-            if await self.runtime.owned_conversation(browser, key):
-                await _reply(send, 200, {"turns": await self.runtime.conversation_history(key)})
+            if record := await self.runtime.conversation_record(browser, key):
+                await _reply(send, 200, {"turns": await self.runtime.conversation_history(key),
+                                         "language": record.state.get("language", DEFAULT_LANGUAGE)})
             else:
                 await _reply(send, 404, {"error": "This conversation is unavailable."})
+        elif method == "POST" and (preference := re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{32})/language", path)):
+            record = await self.runtime.conversation_record(browser, preference[1])
+            if record is None:
+                await _reply(send, 404, {"error": "This conversation is unavailable."})
+                return
+            try:
+                language = (await _body(receive)).get("language")
+                if not isinstance(language, str) or language not in LANGUAGES:
+                    raise ValueError("Choose a language from the list.")
+            except (ValueError, UnicodeError) as error:
+                await _reply(send, 400, {"error": str(error)})
+                return
+            if record.state.get("language", DEFAULT_LANGUAGE) != language:
+                await self.runtime.set_language(record, language)
+            await _reply(send, 200, {"language": language})
         elif method == "POST" and path == "/api/chat":
             try:
                 payload = await _body(receive)
                 key, text = payload.get("session"), payload.get("text", "")
-                if await self.runtime.owned_conversation(browser, key) is None:
+                record = await self.runtime.conversation_record(browser, key)
+                if record is None:
                     await _reply(send, 404, {"error": "This conversation is unavailable."})
                     return
                 if not isinstance(text, str) or len(text) > 8000:
@@ -217,7 +235,8 @@ class AgroArthApp:
                 question = text.strip() or ("Summarize the attached PDF." if upload else "")
                 if not question:
                     raise ValueError("Enter a message or attach a PDF.")
-                answer = await self.runtime.answer(key, question, upload)
+                answer = await self.runtime.answer(key, question, upload,
+                                                   language=record.state.get("language", DEFAULT_LANGUAGE))
             except (ValueError, UnicodeError) as error:
                 await _reply(send, 400, {"error": str(error)})
                 return
@@ -230,8 +249,9 @@ class AgroArthApp:
 
     async def voice(self, path, same_origin, receive, send, browser) -> None:
         key = path.removeprefix("/api/voice/")
-        session = (await self.runtime.owned_conversation(browser, key)
-                   if path.startswith("/api/voice/") and same_origin else None)
+        record = (await self.runtime.conversation_record(browser, key)
+                  if path.startswith("/api/voice/") and same_origin else None)
+        session = await self.runtime.get_conversation(key) if record else None
         if session is None or session.voice_lock.locked():
             await send({"type": "websocket.close", "code": 1008})
             return
@@ -263,7 +283,9 @@ class AgroArthApp:
                             raise ValueError("Invalid voice message.")
 
             async def downstream():
-                async with aclosing(self.runtime.live_events(key, queue)) as events:
+                async with aclosing(self.runtime.live_events(
+                    key, queue, record.state.get("language", DEFAULT_LANGUAGE),
+                )) as events:
                     async for event in events:
                         if event.error_code:
                             raise ProviderFailure(provider_message(f"{event.error_code} {event.error_message}"))
