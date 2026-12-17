@@ -54,6 +54,11 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
 
         first_key, own_headers = await start_browser()
         other_key, other_headers = await start_browser()
+        result = await request("/api/memory", own_headers, "POST", payload={"profile": "  I prefer metric units.  "})
+        self.assertEqual(json.loads(result[1]["body"]), {"profile": "I prefer metric units."})
+        self.assertEqual((await request("/api/memory", method="POST", payload={"profile": "Hello"}))[0]["status"], 404)
+        self.assertEqual(json.loads((await request("/api/memory", other_headers))[1]["body"]), {"profile": ""})
+        self.assertEqual((await request("/api/memory", own_headers, "POST", payload={"profile": "x" * 1001}))[0]["status"], 400)
         second = await request("/api/session", own_headers, "POST")
         second_key = json.loads(second[1]["body"])["session"]
         for browser_headers, expected in ((own_headers, {first_key, second_key}), (other_headers, {other_key})):
@@ -72,7 +77,11 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
                                         payload={"language": ["fr"]}))[0]["status"], 400)
         with patch.object(runtime, "answer", new_callable=AsyncMock, return_value="வணக்கம்") as answer:
             await request("/api/chat", own_headers, "POST", payload={"session": first_key, "text": "Hello"})
-            answer.assert_awaited_once_with(first_key, "Hello", None, language="ta")
+            answer.assert_awaited_once_with(first_key, "Hello", None, language="ta", profile="I prefer metric units.")
+            await request("/api/chat", own_headers, "POST", payload={"session": second_key, "text": "Hello"})
+            answer.assert_awaited_with(second_key, "Hello", None, language="en", profile="I prefer metric units.")
+        await request("/api/memory", own_headers, "POST", payload={"profile": ""})
+        self.assertEqual(json.loads((await request("/api/memory", own_headers))[1]["body"]), {"profile": ""})
         history = await request(f"/api/sessions/{second_key}/history", own_headers)
         self.assertEqual(json.loads(history[1]["body"])["language"], "en")
         for foreign_headers in (other_headers, [(b"origin", origin)]):

@@ -9,6 +9,11 @@ const sessions = byId("sessions");
 const languageSelect = byId("language");
 const newSession = byId("new-session");
 const sendButton = byId("send");
+const memoryPanel = byId("memory");
+const profile = byId("profile");
+const memoryStatus = byId("memory-status");
+const saveProfile = byId("save-profile");
+const clearProfile = byId("clear-profile");
 const storageKey = "agroarth-conversation";
 let attachment = null;
 let activeSession = null;
@@ -104,6 +109,44 @@ async function createConversation() {
 
 sessions.addEventListener("change", () => void changeConversation(() => sessions.value));
 newSession.addEventListener("click", () => void changeConversation(createConversation));
+
+function setMemoryControls(enabled) {
+  profile.disabled = saveProfile.disabled = clearProfile.disabled = !enabled;
+}
+
+memoryPanel.addEventListener("toggle", async () => {
+  if (!memoryPanel.open || !profile.disabled) return;
+  memoryStatus.textContent = "Loading preferences…";
+  try {
+    profile.value = (await request("/api/memory")).profile;
+    memoryStatus.textContent = "";
+    setMemoryControls(true);
+  } catch (error) {
+    memoryStatus.textContent = error.message;
+  }
+});
+
+async function updateMemory(value) {
+  if (profile.disabled) return;
+  setMemoryControls(false);
+  memoryStatus.textContent = "Saving preferences…";
+  try {
+    profile.value = (await request("/api/memory", { profile: value })).profile;
+    if (voiceSession) stopVoice(voiceSession);
+    memoryStatus.textContent = profile.value ? "Preferences saved." : "Preferences cleared.";
+  } catch (error) {
+    memoryStatus.textContent = error.message;
+  } finally {
+    setMemoryControls(true);
+  }
+}
+
+byId("memory-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void updateMemory(profile.value);
+});
+clearProfile.addEventListener("click", () => void updateMemory(""));
+
 languageSelect.addEventListener("change", async () => {
   if (!activeSession) return;
   const language = languageSelect.value;

@@ -15,6 +15,11 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, #conversatio
 .conversations, .language { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; padding-top: .8rem; }
 .conversations select, .language select { min-width: 10rem; font: inherit; color: inherit; background: #fff; border: 1px solid #a9b8ad; border-radius: .55rem; padding: .5rem; }
 .conversations select { flex: 1; }
+#memory { margin-top: .7rem; }
+#memory summary { cursor: pointer; width: fit-content; font-weight: 600; }
+#memory form { margin-top: .45rem; }
+#memory p { margin: .3rem 0 .6rem; }
+#profile { border: 1px solid #a9b8ad; border-radius: .55rem; margin-bottom: .4rem; }
 #voice[aria-pressed="true"], #send { color: #fff; background: #28533d; border-color: #28533d; }
 #conversation { flex: 1; min-height: 15rem; max-height: 67dvh; overflow: auto; padding: 1rem .25rem; }
 .turn { max-width: 90%; margin: 0 0 .9rem; padding: .75rem 1rem; border-radius: .75rem; background: #fff; white-space: pre-wrap; overflow-wrap: anywhere; }

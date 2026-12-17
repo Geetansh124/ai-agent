@@ -29,6 +29,19 @@
       <select id="sessions" disabled></select>
       <button id="new-session" type="button" disabled>New conversation</button>
     </div>
+    <details id="memory">
+      <summary>Memory</summary>
+      <form id="memory-form">
+        <label for="profile">Saved preferences</label>
+        <p id="profile-hint" class="hint">AgroArth uses these across conversations in this browser. For example, save the crops you grow or the units you prefer.</p>
+        <textarea id="profile" rows="3" maxlength="1000" aria-describedby="profile-hint" disabled></textarea>
+        <div class="actions">
+          <button id="save-profile" type="submit" disabled>Save preferences</button>
+          <button id="clear-profile" type="button" disabled>Clear preferences</button>
+          <span id="memory-status" class="hint" role="status"></span>
+        </div>
+      </form>
+    </details>
     <div id="conversation" role="log" aria-label="Conversation" tabindex="0"></div>
     <p id="status" role="status" aria-live="polite"></p>
     <form id="composer" aria-label="Message and PDF upload">

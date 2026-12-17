@@ -16,9 +16,11 @@ from agroarth_agent.uploads import Upload, validate_upload
 
 class InspectRequestModel(BaseLlm):
     request_media: list = []
+    instructions: list[str] = []
 
     async def generate_content_async(self, llm_request, stream=False):
         latest = llm_request.contents[-1]
+        self.instructions.append(str(llm_request.config.system_instruction))
         self.request_media.append([part.inline_data for part in latest.parts if part.inline_data])
         response = "The document contains a code. [UPLOAD]" if self.request_media[-1] else "No current attachment."
         yield LlmResponse(content=types.Content(role="model", parts=[types.Part(text=response)]))
@@ -72,16 +74,18 @@ class WorkflowTest(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(runtime.close)
         key = await runtime.create_session()
         answer = await runtime.answer(key, "Read the attached PDF", Upload("sample.pdf", b"%PDF-1.4\n%%EOF"))
-        followup = await runtime.answer(key, "Is the PDF still attached?")
+        followup = await runtime.answer(key, "Is the PDF still attached?", profile="I prefer metric units.")
         self.assertIn("(sample.pdf)", answer)
         self.assertEqual(followup, "No current attachment.")
-        self.assertEqual(runtime.sessions[key].attachment_answer, answer)
-        self.assertEqual(runtime.sessions[await runtime.create_session()].attachment_answer, "")
+        self.assertIn("I prefer metric units.", model.instructions[-1])
+        self.assertIn(answer, model.instructions[-1])
+        self.assertNotIn(answer, str(await runtime._memory_context(await runtime.create_session(), "", voice=True)))
         self.assertEqual([len(items) for items in model.request_media], [1, 0])
         session = await runtime.chat.session_service.get_session(
             app_name=runtime.chat.app_name, user_id=key, session_id=runtime.sessions[key].chat_id)
         self.assertFalse(any(part.inline_data for event in session.events if event.content
                              for part in (event.content.parts or [])))
+        self.assertEqual(session.state["attachment_answer"], answer)
 
     async def test_page_citation_uses_selected_file_and_explicit_range(self):
         for prompt, target in (("ज़ीउस 70 के पत्रक का पहला पृष्ठ दिखाएँ", "zeus-70.pdf"),

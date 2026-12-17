@@ -18,6 +18,7 @@ from google.genai import types
 
 from .agent import root_agent
 from .languages import DEFAULT_LANGUAGE, LANGUAGES
+from .memory import MAX_PROFILE_LENGTH
 from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
@@ -199,6 +200,23 @@ class AgroArthApp:
                 await _reply(send, 400, {"error": str(error)})
         elif method == "GET" and path == "/api/sessions":
             await _reply(send, 200, {"conversations": await self.runtime.list_conversations(browser)})
+        elif path == "/api/memory" and method in {"GET", "POST"}:
+            if not browser:
+                await _reply(send, 404, {"error": "Open a conversation to manage memory."})
+                return
+            if method == "GET":
+                profile = await self.runtime.profile_memory.get(browser)
+            else:
+                try:
+                    profile = (await _body(receive)).get("profile")
+                    if not isinstance(profile, str) or len(profile) > MAX_PROFILE_LENGTH:
+                        raise ValueError(f"Enter up to {MAX_PROFILE_LENGTH:,} characters.")
+                    profile = profile.strip()
+                except (ValueError, UnicodeError) as error:
+                    await _reply(send, 400, {"error": str(error)})
+                    return
+                await self.runtime.profile_memory.save(browser, profile)
+            await _reply(send, 200, {"profile": profile})
         elif method == "GET" and (history := re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{32})/history", path)):
             key = history[1]
             if record := await self.runtime.conversation_record(browser, key):
@@ -236,7 +254,8 @@ class AgroArthApp:
                 if not question:
                     raise ValueError("Enter a message or attach a PDF.")
                 answer = await self.runtime.answer(key, question, upload,
-                                                   language=record.state.get("language", DEFAULT_LANGUAGE))
+                                                   language=record.state.get("language", DEFAULT_LANGUAGE),
+                                                   profile=await self.runtime.profile_memory.get(browser))
             except (ValueError, UnicodeError) as error:
                 await _reply(send, 400, {"error": str(error)})
                 return
@@ -285,6 +304,7 @@ class AgroArthApp:
             async def downstream():
                 async with aclosing(self.runtime.live_events(
                     key, queue, record.state.get("language", DEFAULT_LANGUAGE),
+                    await self.runtime.profile_memory.get(browser),
                 )) as events:
                     async for event in events:
                         if event.error_code:

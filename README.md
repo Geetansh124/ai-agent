@@ -109,6 +109,10 @@ as a Render Blueprint and store the Gemini API key as the `GOOGLE_API_KEY` secre
 Open the HTTPS preview directly. Browser microphone use requires HTTPS.
 
 The preview uses in-memory conversations until `DATABASE_URL` is set.
+
+On the hosted preview, **Memory** saves editable preferences for all conversations in the same browser profile.
+Conversation context stays separate. Switching between text and voice carries over recent turns, and the latest
+answer about an uploaded PDF can be recalled after a restart. To inspect the PDF for new details, attach it again.
 Add a Neon PostgreSQL connection string as a secret in Render and redeploy.
 A reopened page can resume the existing conversation from its browser tab
 after a server restart. Chat events and the voice weather city use ADK
