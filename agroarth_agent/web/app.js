@@ -351,7 +351,7 @@ function handleVoice(voice, event) {
     voice.switching = false;
     showLanguage(kind === "language" ? language : activeLanguage);
     setSessionControls(sendButton.disabled);
-    status.textContent = kind === "language" ? "Language changed. You can keep speaking." : text;
+    status.textContent = kind === "language" ? `Voice language: ${languageSelect.selectedOptions[0].textContent}. Keep speaking.` : text;
     return;
   }
   if (kind === "error") {

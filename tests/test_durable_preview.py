@@ -68,6 +68,8 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 voice_context = await second._memory_context(token, "I grow rice.", voice=True)
                 self.assertEqual(voice_context["recent_text_turns"][0]["text"], "How many hectares?")
                 self.assertEqual(voice_context["earlier_attachment"]["filename"], "sample.pdf")
+                switched_context = await second._memory_context(token, "", voice=True, include_voice_history=True)
+                self.assertEqual(switched_context["recent_voice_turns"][0]["text"], "Use Pune")
                 chat_context = await second._memory_context(token, "", voice=False)
                 self.assertEqual(chat_context["recent_voice_turns"][0]["text"], "Use Pune")
                 self.assertEqual(await second._memory_context(other, "", voice=True), {})

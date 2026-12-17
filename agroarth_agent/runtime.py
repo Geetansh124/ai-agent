@@ -243,19 +243,20 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
         sessions = await asyncio.gather(self._saved_session(self.chat, key), self._saved_session(self.voice, key))
         return self._transcript(*sessions)
 
-    async def _memory_context(self, key: str, profile: str, *, voice: bool, has_attachment: bool = False) -> dict:
-        if voice:
-            chat = prior = await self._saved_session(self.chat, key, recent=32)
+    async def _memory_context(self, key: str, profile: str, *, voice: bool, has_attachment: bool = False,
+                              include_voice_history: bool = False) -> dict:
+        if voice and not include_voice_history:
+            chat, voice_session = await self._saved_session(self.chat, key, recent=32), None
         else:
-            chat, prior = await asyncio.gather(self._saved_session(self.chat, key, recent=1),
-                                               self._saved_session(self.voice, key, recent=32))
+            chat, voice_session = await asyncio.gather(self._saved_session(self.chat, key, recent=32 if voice else 1),
+                                                       self._saved_session(self.voice, key, recent=32))
         memory = {}
         if profile:
             memory["profile"] = profile
-        turns = self._transcript(prior)
-        if turns:
-            memory["recent_text_turns" if voice else "recent_voice_turns"] = [
-                {"role": turn["role"], "text": turn["text"][:600]} for turn in turns[-8:]]
+        for label, session in (("recent_text_turns", chat if voice else None),
+                               ("recent_voice_turns", voice_session)):
+            if turns := self._transcript(session):
+                memory[label] = [{"role": turn["role"], "text": turn["text"][:600]} for turn in turns[-8:]]
         if not has_attachment and chat and (answer := chat.state.get("attachment_answer")):
             memory["earlier_attachment"] = {"filename": chat.state.get("attachment_source", ""), "answer": answer}
         return memory
@@ -315,8 +316,8 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
                 conversation_memory.reset(memory_token)
 
     async def live_events(self, key: str, requests: LiveRequestQueue, language: str = DEFAULT_LANGUAGE,
-                          profile: str = ""):
-        memory = await self._memory_context(key, profile, voice=True)
+                          profile: str = "", *, language_changed: bool = False):
+        memory = await self._memory_context(key, profile, voice=True, include_voice_history=language_changed)
         memory_token = conversation_memory.set(memory)
         token = reply_language.set(language)
         try:
@@ -324,6 +325,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
                 user_id=key, session_id=self.sessions[key].voice_id, live_request_queue=requests,
                 run_config=RunConfig(streaming_mode=StreamingMode.BIDI, response_modalities=[types.Modality.AUDIO],
                                      speech_config=types.SpeechConfig(language_code=LANGUAGES[language][1]),
+                                     get_session_config=GetSessionConfig(num_recent_events=0) if language_changed else None,
                                      session_resumption=types.SessionResumptionConfig(), save_live_blob=False),
             )) as events:
                 async for event in events:

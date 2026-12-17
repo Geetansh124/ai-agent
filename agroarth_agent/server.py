@@ -313,10 +313,11 @@ class AgroArthApp:
                         else:
                             raise ValueError("Invalid voice message.")
 
-            async def downstream(requests, active_language):
+            async def downstream(requests, active_language, language_changed):
                 async with aclosing(self.runtime.live_events(
                     key, requests, active_language,
                     await self.runtime.profile_memory.get(browser),
+                    language_changed=language_changed,
                 )) as events:
                     async for event in events:
                         if event.error_code:
@@ -352,7 +353,7 @@ class AgroArthApp:
                     queue = LiveRequestQueue()
                     if changed:
                         await emit("language", language=language)
-                    playback = asyncio.create_task(downstream(queue, language))
+                    playback = asyncio.create_task(downstream(queue, language, changed))
                     update = asyncio.create_task(pending_language.get())
                     next_language = None
                     try:
