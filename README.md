@@ -112,9 +112,11 @@ Open the HTTPS preview directly. Browser microphone use requires HTTPS.
 
 The preview uses in-memory conversations until `DATABASE_URL` is set.
 
-On the hosted preview, **Memory** saves editable preferences for all conversations in the same browser profile.
-Conversation context stays separate. Switching between text and voice carries over recent turns, and the latest
-answer about an uploaded PDF can be recalled after a restart. To inspect the PDF for new details, attach it again.
+In text or voice, AgroArth automatically learns explicitly stated conversation details, such as plot names,
+and lasting preferences, such as preferred units. Conversation details stay in that chat. Lasting preferences
+apply to new chats in the same browser profile. Open **Memory** to review or clear saved preferences.
+Switching between text and voice carries over recent turns. To get new details from a PDF discussed in an earlier
+turn, attach the file again.
 Add a Neon PostgreSQL connection string as a secret in Render and redeploy.
 A reopened page can resume the existing conversation from its browser tab
 after a server restart. Chat events and the voice weather city use ADK

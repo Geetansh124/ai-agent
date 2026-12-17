@@ -49,9 +49,34 @@ class PageRequestModel(BaseLlm):
         yield LlmResponse(content=types.Content(role="model", parts=[result]))
 
 
+class LearningModel(BaseLlm):
+    async def generate_content_async(self, llm_request, stream=False):
+        parts = llm_request.contents[-1].parts
+        if any(part.function_response for part in parts):
+            result = types.Part(text="Thanks for sharing.")
+        else:
+            result = types.Part.from_function_call(name="learn_memory", args={
+                "category": "crops", "value": "rice", "evidence": "I grow rice.",
+            })
+        yield LlmResponse(content=types.Content(role="model", parts=[result]))
+
+
 class WorkflowTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         use_catalog_fixture(self)
+
+    async def test_text_learns_only_when_the_current_turn_contains_the_evidence(self):
+        runtime = AgentRuntime(root_agent.model_copy(update={"model": LearningModel(model="offline")}))
+        self.addAsyncCleanup(runtime.close)
+        owner, other = "owner", "other"
+        key = await runtime.create_session(owner)
+        await runtime.answer(key, "Is there anything you remember?", browser=owner)
+        self.assertEqual(await runtime.profile_memory.learned(owner, key), ({}, {}))
+        await runtime.answer(key, "I grow rice.", browser=owner)
+        second = await runtime.create_session(owner)
+        memory = await runtime._memory_context(second, "", voice=False, browser=owner)
+        self.assertEqual(memory["learned_preferences"], {"crops": "rice"})
+        self.assertEqual(await runtime.profile_memory.learned(other, second), ({}, {}))
 
     def test_decimal_calculations_and_rejected_inputs(self):
         result = calculate_farm_totals("18", "12.5", "kg", "24.75")

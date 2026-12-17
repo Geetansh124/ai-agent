@@ -20,7 +20,7 @@ from google.genai import types
 from .agent import root_agent
 from .calculations import calculate_farm_totals, convert_weight
 from .languages import DEFAULT_LANGUAGE, LANGUAGES, language_instruction, reply_language
-from .memory import BrowserMemory, conversation_memory, memory_instruction
+from .memory import BrowserMemory, LearningTurn, conversation_memory, learn_memory, learning_turn, memory_instruction
 from .uploads import Upload, current_upload
 from .weather import Location, VoiceWeather
 
@@ -140,7 +140,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
             name="agroarth_voice",
             model=voice_model or os.getenv("AGROARTH_VOICE_MODEL") or "gemini-4-live",
             instruction=voice_instruction,
-            tools=[change_spoken_language, ask_documents, get_weather, manage_weather_location,
+            tools=[change_spoken_language, learn_memory, ask_documents, get_weather, manage_weather_location,
                    calculate_farm_totals, convert_weight],
         )
         self.voice = self._runner(voice_agent, "agroarth_voice")
@@ -244,7 +244,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
         return self._transcript(*sessions)
 
     async def _memory_context(self, key: str, profile: str, *, voice: bool, has_attachment: bool = False,
-                              include_voice_history: bool = False) -> dict:
+                              include_voice_history: bool = False, browser: str = "") -> dict:
         if voice and not include_voice_history:
             chat, voice_session = await self._saved_session(self.chat, key, recent=32), None
         else:
@@ -253,6 +253,11 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
         memory = {}
         if profile:
             memory["profile"] = profile
+        learned, focus = await self.profile_memory.learned(browser, key)
+        if learned:
+            memory["learned_preferences"] = learned
+        if focus:
+            memory["conversation_details"] = focus
         for label, session in (("recent_text_turns", chat if voice else None),
                                ("recent_voice_turns", voice_session)):
             if turns := self._transcript(session):
@@ -274,13 +279,16 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
         return key
 
     async def answer(self, key: str, question: str, attachment: Upload | None = None, *,
-                     language: str = "", profile: str = "") -> str:
+                     language: str = "", profile: str = "", browser: str = "") -> str:
         session = await self.get_conversation(key)
         if session is None:
             raise KeyError(key)
         async with session.chat_lock:
-            memory = await self._memory_context(key, profile, voice=False, has_attachment=attachment is not None)
+            memory = await self._memory_context(key, profile, voice=False, has_attachment=attachment is not None,
+                                                browser=browser)
             memory_token = conversation_memory.set(memory)
+            learner = LearningTurn(question) if browser else None
+            learning_token = learning_turn.set(learner)
             token = current_upload.set(attachment)
             language_token = reply_language.set(language)
             try:
@@ -288,7 +296,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
                 answers = []
                 async with asyncio.timeout(65), aclosing(self.chat.run_async(
                     user_id=key, session_id=session.chat_id, new_message=message,
-                    run_config=RunConfig(max_llm_calls=5),
+                    run_config=RunConfig(max_llm_calls=6 if learner else 5),
                 )) as events:
                     async for event in events:
                         if event.error_code:
@@ -305,6 +313,8 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
                         author=self.chat.agent.name, actions=EventActions(state_delta={
                             "attachment_answer": answer[:3000], "attachment_source": attachment.name,
                         })))
+                if learner:
+                    await self.profile_memory.remember(browser, key, learner)
                 return answer
             except ProviderFailure:
                 raise
@@ -313,12 +323,16 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
             finally:
                 reply_language.reset(language_token)
                 current_upload.reset(token)
+                learning_turn.reset(learning_token)
                 conversation_memory.reset(memory_token)
 
     async def live_events(self, key: str, requests: LiveRequestQueue, language: str = DEFAULT_LANGUAGE,
-                          profile: str = "", *, language_changed: bool = False):
-        memory = await self._memory_context(key, profile, voice=True, include_voice_history=language_changed)
+                          profile: str = "", *, language_changed: bool = False, browser: str = "",
+                          learner: LearningTurn | None = None):
+        memory = await self._memory_context(key, profile, voice=True, include_voice_history=language_changed,
+                                            browser=browser)
         memory_token = conversation_memory.set(memory)
+        learning_token = learning_turn.set(learner)
         token = reply_language.set(language)
         try:
             async with aclosing(self.voice.run_live(
@@ -332,6 +346,7 @@ Do not claim marketplace prices, stock, account access, or that you carried out 
                     yield event
         finally:
             reply_language.reset(token)
+            learning_turn.reset(learning_token)
             conversation_memory.reset(memory_token)
 
     async def close(self) -> None:

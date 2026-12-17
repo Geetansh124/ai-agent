@@ -12,6 +12,7 @@ const sendButton = byId("send");
 const memoryPanel = byId("memory");
 const profile = byId("profile");
 const memoryStatus = byId("memory-status");
+const learnedMemory = byId("learned-memory");
 const saveProfile = byId("save-profile");
 const clearProfile = byId("clear-profile");
 const storageKey = "agroarth-conversation";
@@ -115,11 +116,42 @@ function setMemoryControls(enabled) {
   profile.disabled = saveProfile.disabled = clearProfile.disabled = !enabled;
 }
 
+function showLearned(learned) {
+  const labels = { crops: "Crops", units: "Units", reply_style: "Reply style" };
+  const list = document.createElement("ul");
+  for (const [category, value] of Object.entries(learned)) {
+    const entry = document.createElement("li");
+    entry.textContent = `${labels[category]}: ${value}`;
+    list.append(entry);
+  }
+  learnedMemory.replaceChildren();
+  if (list.children.length) {
+    const heading = document.createElement("strong");
+    heading.textContent = "Learned automatically";
+    learnedMemory.append(heading, list);
+  }
+}
+
+async function refreshLearned() {
+  if (!memoryPanel.open || profile.disabled) return;
+  try {
+    showLearned((await request("/api/memory")).learned);
+  } catch {
+    // The panel can reload the current preferences the next time it opens.
+  }
+}
+
 memoryPanel.addEventListener("toggle", async () => {
-  if (!memoryPanel.open || !profile.disabled) return;
+  if (!memoryPanel.open) return;
+  if (!profile.disabled) {
+    await refreshLearned();
+    return;
+  }
   memoryStatus.textContent = "Loading preferences…";
   try {
-    profile.value = (await request("/api/memory")).profile;
+    const result = await request("/api/memory");
+    profile.value = result.profile;
+    showLearned(result.learned);
     memoryStatus.textContent = "";
     setMemoryControls(true);
   } catch (error) {
@@ -132,9 +164,11 @@ async function updateMemory(value) {
   setMemoryControls(false);
   memoryStatus.textContent = "Saving preferences…";
   try {
-    profile.value = (await request("/api/memory", { profile: value })).profile;
     if (voiceSession) stopVoice(voiceSession);
-    memoryStatus.textContent = profile.value ? "Preferences saved." : "Preferences cleared.";
+    const result = await request("/api/memory", value === null ? { clear: true } : { profile: value });
+    profile.value = result.profile;
+    showLearned(result.learned);
+    memoryStatus.textContent = value === null ? "Saved preferences cleared." : "Preferences updated.";
   } catch (error) {
     memoryStatus.textContent = error.message;
   } finally {
@@ -146,7 +180,7 @@ byId("memory-form").addEventListener("submit", (event) => {
   event.preventDefault();
   void updateMemory(profile.value);
 });
-clearProfile.addEventListener("click", () => void updateMemory(""));
+clearProfile.addEventListener("click", () => void updateMemory(null));
 
 languageSelect.addEventListener("change", async () => {
   if (!activeSession) return;
@@ -274,6 +308,7 @@ composer.addEventListener("submit", async (event) => {
       const result = await request("/api/chat", payload);
       addTurn("You", [text, pdf?.name].filter(Boolean).join("\n"));
       addTurn("AgroArth", result.answer);
+      void refreshLearned();
     }
     if (message.value.trim() === text) message.value = "";
     if (attachment === pdf) setAttachment(null);
@@ -365,6 +400,7 @@ function handleVoice(voice, event) {
   if (kind === "complete" || kind === "interrupted") {
     voice.transcripts = {};
     status.textContent = "Voice is connected.";
+    if (kind === "complete") void refreshLearned();
   }
   if (kind === "user" || kind === "assistant") {
     const caption = voice.transcripts[kind] ??= addTurn(kind === "user" ? "You" : "AgroArth", "");

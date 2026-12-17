@@ -7,6 +7,7 @@ from google.adk.sessions import DatabaseSessionService
 from google.genai import types
 
 from agroarth_agent.runtime import AgentRuntime
+from agroarth_agent.memory import LearningTurn
 
 
 class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
@@ -20,6 +21,11 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 other = await first.create_session("browser-one")
                 await first.profile_memory.save("browser-one", "I grow pearl millet.")
                 await first.profile_memory.save("browser-one", "I grow rice.")
+                await first.profile_memory.remember("browser-one", token, LearningTurn(
+                    "I grow rice. My first plot is River Lantern.",
+                    {"crops": ("rice", "I grow rice."), "plot": ("River Lantern", "My first plot is River Lantern."),
+                     "units": ("kilograms", "I prefer kilograms.")},
+                ))
                 preference = await first.conversation_record("browser-one", token)
                 await first.set_language(preference, "mr")
                 voice = await first.session_service.get_session(
@@ -65,6 +71,10 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await second.conversation_history(other), [])
                 self.assertEqual(await second.profile_memory.get("browser-one"), "I grow rice.")
                 self.assertEqual(await second.profile_memory.get("browser-two"), "")
+                self.assertEqual(await second.profile_memory.learned("browser-one", token),
+                                 ({"crops": "rice"}, {"plot": "River Lantern"}))
+                self.assertEqual(await second.profile_memory.learned("browser-one", other), ({"crops": "rice"}, {}))
+                self.assertEqual(await second.profile_memory.learned("browser-two", token), ({}, {}))
                 voice_context = await second._memory_context(token, "I grow rice.", voice=True)
                 self.assertEqual(voice_context["recent_text_turns"][0]["text"], "How many hectares?")
                 self.assertEqual(voice_context["earlier_attachment"]["filename"], "sample.pdf")
@@ -73,8 +83,9 @@ class DurablePreviewTest(unittest.IsolatedAsyncioTestCase):
                 chat_context = await second._memory_context(token, "", voice=False)
                 self.assertEqual(chat_context["recent_voice_turns"][0]["text"], "Use Pune")
                 self.assertEqual(await second._memory_context(other, "", voice=True), {})
-                await second.profile_memory.save("browser-one", "")
+                await second.profile_memory.clear_profile("browser-one")
                 self.assertEqual(await second.profile_memory.get("browser-one"), "")
+                self.assertEqual(await second.profile_memory.learned("browser-one", token), ({}, {"plot": "River Lantern"}))
                 voice = await second.session_service.get_session(
                     app_name=second.voice.app_name, user_id=token, session_id=token
                 )

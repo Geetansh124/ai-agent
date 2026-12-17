@@ -32,12 +32,14 @@
     <details id="memory">
       <summary>Memory</summary>
       <form id="memory-form">
-        <label for="profile">Saved preferences</label>
-        <p id="profile-hint" class="hint">AgroArth uses these across conversations in this browser. For example, save the crops you grow or the units you prefer.</p>
+        <p class="hint">AgroArth remembers useful conversation details and learns your lasting preferences across chats in this browser.</p>
+        <div id="learned-memory" aria-live="polite"></div>
+        <label for="profile">Preferences you added</label>
+        <p id="profile-hint" class="hint">You can also add a preference yourself.</p>
         <textarea id="profile" rows="3" maxlength="1000" aria-describedby="profile-hint" disabled></textarea>
         <div class="actions">
           <button id="save-profile" type="submit" disabled>Save preferences</button>
-          <button id="clear-profile" type="button" disabled>Clear preferences</button>
+          <button id="clear-profile" type="button" disabled>Clear saved preferences</button>
           <span id="memory-status" class="hint" role="status"></span>
         </div>
       </form>

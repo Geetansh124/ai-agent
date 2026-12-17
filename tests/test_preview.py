@@ -1,7 +1,7 @@
 ﻿import unittest
 import asyncio
 import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 
 from google.adk.events import Event
 from google.genai import types
@@ -19,7 +19,7 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
         frames, output, models = asyncio.Queue(), asyncio.Queue(), asyncio.Queue()
         events = asyncio.Queue()
 
-        async def live_events(key, requests, language, profile, *, language_changed):
+        async def live_events(key, requests, language, profile, *, language_changed, browser, learner):
             await models.put((language, language_changed))
             while True:
                 yield await events.get()
@@ -95,9 +95,10 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
         first_key, own_headers = await start_browser()
         other_key, other_headers = await start_browser()
         result = await request("/api/memory", own_headers, "POST", payload={"profile": "  I prefer metric units.  "})
-        self.assertEqual(json.loads(result[1]["body"]), {"profile": "I prefer metric units."})
+        self.assertEqual(json.loads(result[1]["body"]), {"profile": "I prefer metric units.", "learned": {}})
         self.assertEqual((await request("/api/memory", method="POST", payload={"profile": "Hello"}))[0]["status"], 404)
-        self.assertEqual(json.loads((await request("/api/memory", other_headers))[1]["body"]), {"profile": ""})
+        self.assertEqual(json.loads((await request("/api/memory", other_headers))[1]["body"]),
+                         {"profile": "", "learned": {}})
         self.assertEqual((await request("/api/memory", own_headers, "POST", payload={"profile": "x" * 1001}))[0]["status"], 400)
         second = await request("/api/session", own_headers, "POST")
         second_key = json.loads(second[1]["body"])["session"]
@@ -117,11 +118,14 @@ class HostedPreviewTest(unittest.IsolatedAsyncioTestCase):
                                         payload={"language": ["fr"]}))[0]["status"], 400)
         with patch.object(runtime, "answer", new_callable=AsyncMock, return_value="வணக்கம்") as answer:
             await request("/api/chat", own_headers, "POST", payload={"session": first_key, "text": "Hello"})
-            answer.assert_awaited_once_with(first_key, "Hello", None, language="ta", profile="I prefer metric units.")
+            answer.assert_awaited_once_with(first_key, "Hello", None, language="ta",
+                                            profile="I prefer metric units.", browser=ANY)
             await request("/api/chat", own_headers, "POST", payload={"session": second_key, "text": "Hello"})
-            answer.assert_awaited_with(second_key, "Hello", None, language="en", profile="I prefer metric units.")
-        await request("/api/memory", own_headers, "POST", payload={"profile": ""})
-        self.assertEqual(json.loads((await request("/api/memory", own_headers))[1]["body"]), {"profile": ""})
+            answer.assert_awaited_with(second_key, "Hello", None, language="en",
+                                       profile="I prefer metric units.", browser=ANY)
+        await request("/api/memory", own_headers, "POST", payload={"clear": True})
+        self.assertEqual(json.loads((await request("/api/memory", own_headers))[1]["body"]),
+                         {"profile": "", "learned": {}})
         history = await request(f"/api/sessions/{second_key}/history", own_headers)
         self.assertEqual(json.loads(history[1]["body"])["language"], "en")
         for foreign_headers in (other_headers, [(b"origin", origin)]):

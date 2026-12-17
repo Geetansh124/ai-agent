@@ -18,7 +18,7 @@ from google.genai import types
 
 from .agent import root_agent
 from .languages import DEFAULT_LANGUAGE, LANGUAGES
-from .memory import MAX_PROFILE_LENGTH
+from .memory import MAX_PROFILE_LENGTH, LearningTurn
 from .rag_snapshot import MAX_BUNDLE, bootstrap_signature, private_catalog, upload_snapshot, validate_snapshot
 from .runtime import AgentRuntime, ProviderFailure, postgres_sessions, provider_message
 from .uploads import MAX_JSON_BYTES, validate_upload
@@ -208,15 +208,21 @@ class AgroArthApp:
                 profile = await self.runtime.profile_memory.get(browser)
             else:
                 try:
-                    profile = (await _body(receive)).get("profile")
+                    payload = await _body(receive)
+                    clear = payload.get("clear") is True
+                    profile = "" if clear else payload.get("profile")
                     if not isinstance(profile, str) or len(profile) > MAX_PROFILE_LENGTH:
                         raise ValueError(f"Enter up to {MAX_PROFILE_LENGTH:,} characters.")
                     profile = profile.strip()
                 except (ValueError, UnicodeError) as error:
                     await _reply(send, 400, {"error": str(error)})
                     return
-                await self.runtime.profile_memory.save(browser, profile)
-            await _reply(send, 200, {"profile": profile})
+                if clear:
+                    await self.runtime.profile_memory.clear_profile(browser)
+                else:
+                    await self.runtime.profile_memory.save(browser, profile)
+            learned, _ = await self.runtime.profile_memory.learned(browser)
+            await _reply(send, 200, {"profile": profile, "learned": learned})
         elif method == "GET" and (history := re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]{32})/history", path)):
             key = history[1]
             if record := await self.runtime.conversation_record(browser, key):
@@ -255,7 +261,8 @@ class AgroArthApp:
                     raise ValueError("Enter a message or attach a PDF.")
                 answer = await self.runtime.answer(key, question, upload,
                                                    language=record.state.get("language", DEFAULT_LANGUAGE),
-                                                   profile=await self.runtime.profile_memory.get(browser))
+                                                   profile=await self.runtime.profile_memory.get(browser),
+                                                   browser=browser)
             except (ValueError, UnicodeError) as error:
                 await _reply(send, 400, {"error": str(error)})
                 return
@@ -279,6 +286,7 @@ class AgroArthApp:
             language = record.state.get("language", DEFAULT_LANGUAGE)
             pending_language = asyncio.Queue(maxsize=1)
             queue = None
+            learner = LearningTurn()
 
             async def emit(kind, text="", **fields):
                 await send({"type": "websocket.send", "text": json.dumps({"kind": kind, "text": text, **fields})})
@@ -309,6 +317,7 @@ class AgroArthApp:
                         elif (message.get("type") == "text" and isinstance(message.get("text"), str)
                               and 0 < len(message["text"].strip()) <= 8000):
                             if queue is not None:
+                                learner.user_text = message["text"]
                                 queue.send_content(types.Content(role="user", parts=[types.Part(text=message["text"])]))
                         else:
                             raise ValueError("Invalid voice message.")
@@ -317,13 +326,16 @@ class AgroArthApp:
                 async with aclosing(self.runtime.live_events(
                     key, requests, active_language,
                     await self.runtime.profile_memory.get(browser),
-                    language_changed=language_changed,
+                    language_changed=language_changed, browser=browser, learner=learner,
                 )) as events:
                     async for event in events:
                         if event.error_code:
                             raise ProviderFailure(provider_message(f"{event.error_code} {event.error_message}"))
                         if event.interrupted:
+                            learner.take()
                             await emit("interrupted")
+                        if event.input_transcription and event.input_transcription.text:
+                            learner.append_transcript(event.input_transcription.text)
                         for role, transcript in (("user", event.input_transcription),
                                                  ("assistant", event.output_transcription)):
                             if transcript and transcript.text:
@@ -342,6 +354,7 @@ class AgroArthApp:
                             if part.function_call and part.function_call.name == "ask_documents":
                                 await emit("working", "Checking the document evidence…")
                         if event.turn_complete and event.interaction_status != types.InteractionStatus.IN_PROGRESS:
+                            await self.runtime.profile_memory.remember(browser, key, learner.take())
                             await emit("complete")
                 return None
 
@@ -351,6 +364,7 @@ class AgroArthApp:
                 changed = False
                 while True:
                     queue = LiveRequestQueue()
+                    learner = LearningTurn()
                     if changed:
                         await emit("language", language=language)
                     playback = asyncio.create_task(downstream(queue, language, changed))

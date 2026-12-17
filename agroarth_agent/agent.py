@@ -10,7 +10,7 @@ from google.genai import types
 
 from .calculations import calculate_farm_totals, convert_weight
 from .languages import language_instruction, reply_language
-from .memory import memory_instruction
+from .memory import learn_memory, memory_instruction
 from .sources import MAX_DOCUMENTS, MAX_PDF_BYTES, TOPIC_FILES, normalize, select_sources, source_catalog
 from .uploads import current_upload
 from . import rag
@@ -364,7 +364,7 @@ root_agent = Agent(
     model=os.getenv("AGROARTH_MODEL") or "gemini-3.1-flash-lite",
     description="Document-grounded AgroArth crop and product reference assistant.",
     instruction=lambda _: INSTRUCTION + language_instruction() + memory_instruction(),
-    tools=[retrieve_document_evidence, find_sources, inspect_source_page,
+    tools=[learn_memory, retrieve_document_evidence, find_sources, inspect_source_page,
            calculate_farm_totals, convert_weight],
     before_model_callback=attach_source_pdfs,
     after_model_callback=resolve_citations,
